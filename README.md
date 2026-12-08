@@ -1,6 +1,6 @@
 # TraceTogether
 
-TraceTogether is a shared AI debugging room for two developers. Both browsers see the same conversation and assistant response as it streams. One person controls prompting and can hand control to their teammate.
+TraceTogether is a shared coding workspace for two developers. Both browsers see saved workspace files and the same conversation as the agent streams its response. One person edits files, sends prompts, and applies proposals at a time. They can hand control to their teammate.
 
 ## Run locally
 
@@ -16,7 +16,7 @@ Open [http://localhost:5173](http://localhost:5173). Demo authentication and the
 ## Two-browser demo
 
 1. In browser profile A, enter **Alex** and choose **Create room**, then **Copy invite**.
-2. Open the copied link in a second browser profile or a different browser. Enter **Blair** and choose **Join room**. The second browser should show Alex has control and disable its prompt box.
+2. In a second browser profile or a different browser, choose **I have an invite link**, enter **Blair**, and choose **Continue**. Paste the link and choose **Open link**, then **Join room**. Opening a copied link directly also requires a display name before joining. Blair can see the workspace while Alex has control.
 3. In Alex’s browser, choose **Try a sample trace** and send it. You can also paste this trace and ask why it fails on the first render:
 
    ```text
@@ -29,6 +29,13 @@ Open [http://localhost:5173](http://localhost:5173). Demo authentication and the
 6. As Blair, ask **How should I test that fix?** The demo response should refer back to the original undefined-list error.
 7. Refresh either browser. Both should still show the same transcript and Blair in control. Open the invite in a third clean profile to see the two-person limit.
 
+## Use the project workspace
+
+1. Use the pencil next to the project name to name the workspace. Choose **Import folder** to bring in a source folder with its nested paths, **Import files** for individual files, or **New file** to create a path such as `src/index.ts`. Folder import skips common dependency, version control, build, and credential files, plus binary or oversized entries. The workspace stores up to 250 files and 1,200,000 characters total, with a 40,000-character limit per file.
+2. Open a file in the explorer and edit it in the middle pane. Drafts and open tabs restore when you reopen the room in the same browser profile. Choose **Save** or press **Ctrl/⌘ + S** to publish the edit to your teammate. Choose **Download** to save a copy of the current file to your device. If the shared revision changes, the editor keeps the draft and prevents overwriting the newer revision.
+3. Check up to four files in the explorer to attach their saved contents to the next prompt. Use **Debug** to investigate an issue, or **Build** to draft a project or feature. Choose the provider from **Model**. The provider gets the prior conversation and the files attached to this prompt.
+4. To try the Build flow for free, select **Build** and **Demo**, then ask to start a TypeScript project. Select **Review** on `src/main.ts` to inspect the proposal, then **Apply change**. Applying an edit requires control and the expected file revision.
+
 ## Configuration
 
 Copy `.env.example` to `.env` and restart the server after editing it.
@@ -39,16 +46,18 @@ Copy `.env.example` to `.env` and restart the server after editing it.
 | `DB_PATH` | SQLite file, default `data/tracetogether.sqlite`. Keep it on persistent storage to preserve rooms across restarts. |
 | `AUTH_MODE` | `demo` (default) or `clerk`. Demo guest access is loopback-only. |
 | `CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | Matching keys from the same Clerk application. Required for Clerk mode. The publishable key is sent to the browser. |
-| `MODEL_MODE` | `demo` (default) or `openai`. It is independent of authentication mode. |
+| `MODEL_MODE` | Default picker selection. Use `demo` (default), `openai`, `gemini`, or `claude`. Other configured providers remain selectable. |
 | `DEMO_CHUNK_MS` | Delay per chunk of the deterministic demo reply. Defaults to 53 milliseconds. Increase it for a slower refresh demonstration. |
-| `OPENAI_API_KEY`, `OPENAI_MODEL` | Server key and a model that supports the streaming Responses API. Both are required in OpenAI mode. |
+| `OPENAI_API_KEY`, `OPENAI_MODEL` | Server key and a model ID that supports the streaming Responses API. |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Google AI Studio server key and a Gemini model ID that supports streaming generation. |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Anthropic server key and a Claude model ID that supports streaming Messages. |
 | `STRIPE_SECRET_KEY` | Stripe test or live secret key. Checkout requires Clerk mode. |
 | `STRIPE_PRO_PRICE_ID`, `STRIPE_STUDIO_PRICE_ID` | Two active one-time Stripe Price IDs in the matching Stripe environment. Checkout uses the amounts and currencies from Stripe. |
 
-### Clerk, OpenAI, and Stripe
+### Clerk, model providers, and Stripe
 
 - In Clerk mode, sign in with distinct Clerk accounts in the two browser profiles. Each server-issued room credential is tied to the account and browser storage. Sign in to the same account in the original profile to resume a room after signing out. Configure the browser-facing origin in your Clerk deployment. The server checks Clerk tokens for room creation, joins, and WebSocket connections. [Clerk setup](https://clerk.com/docs/react/getting-started/quickstart)
-- For OpenAI, set `MODEL_MODE=openai`, provide a server key and model, and restart. The server makes one streamed Responses API request per accepted prompt or explicit retry and sends the conversation as context. In this mode, pasted debugging text is sent to OpenAI. [Streaming Responses API](https://developers.openai.com/api/docs/guides/streaming-responses)
+- Configure provider keys and model IDs in the server’s `.env` and restart. The same configured models are available in guest rooms and Clerk-authenticated rooms. The browser picker lists the configured models and Demo. The selected provider receives one request per accepted prompt or retry, with the room transcript, current prompt, and saved files selected for that prompt. Demo replies stay local. [OpenAI Responses](https://developers.openai.com/api/docs/guides/streaming-responses) · [Gemini generation](https://ai.google.dev/api/generate-content) · [Claude Messages](https://platform.claude.com/docs/en/build-with-claude/streaming)
 - **Plans** offers Free, Pro, and Studio. Free needs no checkout. Pro and Studio are paid, one-time contributions using hosted Stripe Checkout. All three tiers have the same debugging access in this prototype. Stripe determines the price and available payment methods. The app checks the returned session status on its server. Start with Stripe test keys and test Prices. [Stripe Checkout](https://docs.stripe.com/payments/checkout)
 
 ## Verification
@@ -61,8 +70,8 @@ npm test
 
 The test uses two isolated Chromium contexts and a temporary SQLite file. It can also use an installed Chromium browser selected by `BROWSER_EXECUTABLE`. Chrome installed at the standard Windows path is detected automatically.
 
-The suite verifies clipboard invites, independent joins, the two-person cap, server rejection of unauthorized prompts and handoffs, one response for one prompt, overlapping generation rejection, partial snapshots after refresh, control handoff, a follow-up using earlier context, playback after refresh, SQLite restart recovery, and retry after interruption.
+The browser suite checks room creation, shared streaming, reconnection, handoff, and retry after interruption. It also checks importing, editing and saving shared files, attached context, proposal review and application, and persistence after refresh. A separate suite exercises the OpenAI, Gemini, and Claude adapters against local mock HTTP streams. Neither suite requires provider credentials.
 
 ## Runtime
 
-Run one server process for this prototype. SQLite stores room membership, the controller, ordered completed messages, and the marker for an interrupted response. The same process holds the active response and connected WebSockets. On browser reconnect it sends the full room state, including any active partial response. If that process stops mid-response, the next process restores the prompt and interruption state so the controller can retry it. The assistant has no shell, repository, or execution tools. Logs, code, and assistant content render as text.
+Run one server process for this prototype. SQLite stores membership, control, ordered messages, shared files, file revisions, and the saved context for a retry. The active response lives in the server process. Browser reconnects get the current project and any partial response. If the process stops during generation, the controller can retry the interrupted prompt after restart. The agent proposes text edits for developer approval. It has no shell, repository access, or code execution tools.

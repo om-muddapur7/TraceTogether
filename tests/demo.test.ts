@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer as createProviderServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -60,6 +61,26 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
   const dbPath = join(directory, 'rooms.sqlite');
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
+  const testKey = 'local-test-key';
+  const provider = createProviderServer((req, res) => {
+    if (req.headers.authorization !== `Bearer ${testKey}`) {
+      res.writeHead(401).end();
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/v1/responses') {
+      req.resume();
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Server-configured model response."}\n\n');
+      res.end('event: response.completed\ndata: {"type":"response.completed"}\n\n');
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => provider.close(() => resolve())));
+  const providerAddress = provider.address();
+  assert(providerAddress && typeof providerAddress !== 'string');
+  const providerBase = `http://127.0.0.1:${providerAddress.port}/v1`;
   let child: ChildProcess | undefined;
   let logs = '';
   async function boot() {
@@ -67,6 +88,8 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
       env: {
         ...process.env, AUTH_MODE: 'demo', MODEL_MODE: 'demo',
         HOST: '127.0.0.1', APP_ORIGIN: origin, PORT: String(port), DB_PATH: dbPath, DEMO_CHUNK_MS: '65',
+        OPENAI_API_KEY: testKey, OPENAI_MODEL: 'local-test-model', GEMINI_API_KEY: '', ANTHROPIC_API_KEY: '',
+        OPENAI_BASE_URL: providerBase,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -88,6 +111,12 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
   const profileB = await browser.newContext();
   const a = await profileA.newPage();
   const b = await profileB.newPage();
+  for (const [name, page] of [['A', a], ['B', b]] as const) {
+    page.on('pageerror', error => t.diagnostic(`Browser ${name}: ${error.message}`));
+    page.on('response', response => {
+      if (response.status() >= 500) t.diagnostic(`Browser ${name}: HTTP ${response.status()} at ${response.url()}`);
+    });
+  }
   const framesA = observe(a);
   const framesB = observe(b);
   const assistants = (page: Page) => page.locator('[data-message="assistant"]:not([data-streaming])');
@@ -105,17 +134,39 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
   const invite = await a.evaluate(() => navigator.clipboard.readText());
   assert.equal(invite, a.url());
   await b.goto(invite);
+  await b.getByRole('button', { name: 'Join room' }).waitFor();
+  assert.equal(await b.getByLabel('Display name').inputValue(), '');
+  const joinEndpoint = `${invite.replace('/room/', '/api/rooms/')}/join`;
+  const missingName = await fetch(joinEndpoint, {
+    method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ name: '   ' }),
+  });
+  assert.equal(missingName.status, 400);
+  await b.goto(origin);
+  await b.getByRole('button', { name: 'I have an invite link' }).click();
+  assert.equal(await b.getByLabel('Invite link').count(), 0);
   await b.getByLabel('Display name').fill('Blair');
+  await b.getByRole('button', { name: 'Continue' }).click();
+  await b.getByLabel('Invite link').fill(invite);
+  await b.getByRole('button', { name: 'Open link' }).click();
+  await b.getByRole('button', { name: 'Join room' }).waitFor();
+  assert.equal(await b.getByLabel('Display name').inputValue(), 'Blair');
   await b.getByRole('button', { name: 'Join room' }).click();
   await b.getByRole('status').filter({ hasText: 'Live' }).waitFor();
+  const blairPresence = a.getByRole('listitem').filter({ hasText: 'Blair' });
+  await blairPresence.getByText('Online', { exact: true }).waitFor();
+  await b.goto('about:blank');
+  await blairPresence.getByText('Offline', { exact: true }).waitFor();
+  await b.goto(invite);
+  await b.getByRole('status').filter({ hasText: 'Live' }).waitFor();
+  await blairPresence.getByText('Online', { exact: true }).waitFor();
   await waitFor(() => prompt(a).isEnabled(), 'the creator prompt box');
   assert(await prompt(b).isDisabled());
   assert.match(await prompt(b).getAttribute('placeholder') ?? '', /Alex has control/);
-  const third = await fetch(`${invite.replace('/room/', '/api/rooms/')}/join`, {
+  const third = await fetch(joinEndpoint, {
     method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Third' }),
   });
   assert.equal(third.status, 409);
-  t.diagnostic('Create, clipboard invite, join from an isolated profile, and third-participant rejection passed.');
+  t.diagnostic('Create, clipboard invite, isolated join, presence changes, and third-participant rejection passed.');
 
   const rawB = await connectRaw(origin, await accessFrom(b));
   const rawA = await connectRaw(origin, await accessFrom(a));
@@ -177,4 +228,114 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
   assert.equal(await b.locator('[data-message="user"]').count(), 3);
   assert.deepEqual(await assistants(a).allTextContents(), await assistants(b).allTextContents());
   t.diagnostic('SQLite restart recovery, shared interruption, and retry without a duplicate user message passed.');
+
+  await b.getByRole('button', { name: 'Name project' }).click();
+  await b.getByLabel('Project name').fill('Pair project');
+  await b.getByRole('button', { name: 'Save name' }).click();
+  await a.getByText('Pair project', { exact: true }).waitFor();
+  await b.getByLabel('Select project files').setInputFiles({
+    name: 'scratch.ts', mimeType: 'text/plain', buffer: Buffer.from('const value = 1;'),
+  });
+  await a.getByRole('button', { name: 'Open scratch.ts' }).click();
+  const editorA = a.getByLabel('File editor');
+  const editorB = b.getByLabel('File editor');
+  await waitFor(async () => await editorA.innerText() === 'const value = 1;', 'shared imported file');
+  assert.equal(await editorA.getAttribute('contenteditable'), 'false');
+  await editorB.fill('const value = 2;');
+  await b.getByText('Saved on this browser', { exact: true }).waitFor();
+  assert.equal(await editorA.innerText(), 'const value = 1;');
+  await b.reload();
+  await b.getByRole('status').filter({ hasText: 'Live' }).waitFor();
+  assert.equal(await editorB.innerText(), 'const value = 2;');
+  await b.evaluate(() => {
+    const createObjectURL = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = blob => {
+      if (blob instanceof Blob) void blob.text().then(text => {
+        document.documentElement.dataset.downloadedFile = text;
+      });
+      return createObjectURL(blob);
+    };
+  });
+  const savedCopy = b.waitForEvent('download');
+  await b.getByRole('button', { name: 'Save to device' }).click();
+  const download = await savedCopy;
+  assert.equal(download.suggestedFilename(), 'scratch.ts');
+  await waitFor(() => b.evaluate(() => document.documentElement.dataset.downloadedFile === 'const value = 2;'), 'local download contents');
+  await b.getByRole('button', { name: 'Save file' }).click();
+  await waitFor(async () => await editorA.innerText() === 'const value = 2;', 'shared file edit');
+  await b.getByRole('checkbox', { name: 'Attach scratch.ts' }).check();
+  assert.deepEqual(await b.getByLabel('Model').locator('option').evaluateAll(options =>
+    options.map(option => (option as HTMLOptionElement).value)), ['demo', 'openai']);
+  const watch = await connectRaw(origin, await accessFrom(a));
+  t.after(() => watch.socket.terminate());
+  watch.socket.send(JSON.stringify({ type: 'save', path: 'scratch.ts', version: 2, text: 'not authorized' }));
+  await waitFor(() => watch.events.some(event => event.type === 'error' && /Only the current controller/.test(event.message)),
+    'server rejection of non-controller file changes');
+  await prompt(b).fill('What should I inspect in this attached file?');
+  await b.getByRole('button', { name: 'Send prompt' }).click();
+  await waitFor(async () => (await assistants(a).last().innerText()).includes('Start with scratch.ts'), 'attached context response');
+  await b.getByLabel('Mode', { exact: true }).selectOption('build');
+  await prompt(b).fill('Start a TypeScript project.');
+  await b.getByRole('button', { name: 'Send prompt' }).click();
+  await a.getByRole('button', { name: /src\/main\.ts.*Review/ }).click();
+  assert(await a.getByRole('button', { name: 'Apply change' }).isDisabled());
+  await a.getByRole('button', { name: 'Close review' }).click();
+  await b.getByRole('button', { name: /src\/main\.ts.*Review/ }).click();
+  const review = b.getByRole('dialog', { name: 'Review change' });
+  assert.match(await review.innerText(), /export function greet/);
+  await b.getByRole('button', { name: 'Apply change' }).click();
+  await a.getByRole('button', { name: 'Open src/main.ts' }).waitFor();
+  await b.reload();
+  await b.getByRole('button', { name: 'Open src/main.ts' }).click();
+  assert.match(await editorB.innerText(), /export function greet/);
+  await b.getByRole('button', { name: /src\/main\.ts.*Review/ }).click();
+  assert(await b.getByRole('button', { name: 'Apply change' }).isDisabled());
+  t.diagnostic('Workspace import, shared edits, attached context, Build proposals, review permissions, and persistent applied files passed.');
+  await b.getByRole('button', { name: 'Close review' }).click();
+
+  const folder = join(directory, 'sample-project');
+  await mkdir(join(folder, 'src', 'nested'), { recursive: true });
+  await mkdir(join(folder, 'node_modules'), { recursive: true });
+  await Promise.all([
+    writeFile(join(folder, 'README.md'), '# Sample project'),
+    writeFile(join(folder, 'src', 'nested', 'entry.ts'), 'export const answer = 42;'),
+    writeFile(join(folder, 'node_modules', 'dependency.js'), 'Excluded dependency'),
+    writeFile(join(folder, '.env'), 'SAMPLE_SECRET=demo-test-secret'),
+    ...Array.from({ length: 50 }, (_, index) =>
+      writeFile(join(folder, 'src', `file-${index}.ts`), `export const item = ${index};`)),
+  ]);
+  await b.getByLabel('Select project folder').setInputFiles(folder);
+  await a.getByRole('button', { name: 'Open sample-project/src/nested/entry.ts' }).click();
+  assert.match(await editorA.innerText(), /export const answer = 42/);
+  assert.equal(await a.getByRole('button', { name: /dependency\.js|sample-project\/\.env/ }).count(), 0);
+  await b.getByRole('status').filter({ hasText: 'Skipped 2' }).waitFor();
+  const viewport = b.viewportSize()!;
+  for (const size of [viewport, { width: 390, height: 844 }]) {
+    await b.setViewportSize(size);
+    const overflow = await b.getByRole('region', { name: 'File list' }).evaluate(list => {
+      list.scrollTop = list.scrollHeight;
+      return {
+        fileScroll: list.scrollTop,
+        pageHeight: document.documentElement.scrollHeight,
+        pageWidth: document.documentElement.scrollWidth,
+      };
+    });
+    assert(overflow.fileScroll > 0);
+    assert(overflow.pageHeight <= size.height);
+    assert(overflow.pageWidth <= size.width);
+  }
+  await b.setViewportSize(viewport);
+  t.diagnostic('Nested folder import preserves the viewport on desktop and mobile while the explorer scrolls independently.');
+
+  assert.equal(await b.getByRole('button', { name: 'Set up models' }).count(), 0);
+  await b.getByLabel('Model', { exact: true }).selectOption('openai');
+  assert.equal(await b.getByLabel('Model', { exact: true }).inputValue(), 'openai');
+  assert.equal(await a.getByLabel('Model', { exact: true }).locator('option[value=openai]').isDisabled(), false);
+  const publicConfig = await fetch(origin + '/api/config').then(response => response.text());
+  assert(!publicConfig.includes(testKey));
+  assert(!JSON.stringify([...framesA, ...framesB]).includes(testKey));
+  await prompt(b).fill('Test this server-configured model.');
+  await b.getByRole('button', { name: 'Send prompt' }).click();
+  await waitFor(async () => (await assistants(a).last().innerText()).includes('Server-configured model response.'), 'server-configured model response');
+  t.diagnostic('Both guests can select the server-configured model. Its mock response is shared and its key stays server-side.');
 });

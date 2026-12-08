@@ -3,14 +3,16 @@ import { createRoot } from 'react-dom/client';
 import { ClerkProvider, SignInButton, UserButton, useAuth } from '@clerk/react';
 import {
   Activity, ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUp, Check, ChevronRight, CircleAlert,
-  CodeXml, CreditCard, Link2, LockKeyhole, Plus, Sparkles, Terminal, Users, X,
+  CodeXml, CreditCard, FileDiff, Link2, MessageSquare, Plus, Terminal, X,
 } from 'lucide-react';
-import { maxPrompt, type Access, type Action, type Config, type Message, type Plan, type RoomState, type ServerEvent } from './protocol';
+import { maxPrompt, type Access, type Action, type Agent, type Config, type Message, type Plan, type ProposedEdit, type Provider, type RoomState, type ServerEvent } from './protocol';
+import { Project } from './project';
 import './style.css';
 
 type GetToken = () => Promise<string | null>;
 const noToken: GetToken = async () => null;
 const roomFromPath = () => location.pathname.match(/^\/room\/([^/]+)\/?$/)?.[1] ?? '';
+const inviteNameKey = (room: string) => `tracetogether:invite-name:${room}`;
 const sample = "TypeError: Cannot read properties of undefined (reading 'map')\n    at ProductList (ProductList.tsx:18:23)\n\nWhy does this happen on the first render?";
 const plans = [
   { id: 'free', name: 'Free', description: 'The shared debugging prototype.', price: 'Free' },
@@ -52,7 +54,7 @@ function Topbar({ children, account, config, showPlans }: {
     <div className="topbar-inner">
       <Brand/>
       <div className="topbar-right">
-        <span className="mode"><i/>{config.demoModel ? 'Demo mode' : 'OpenAI mode'}</span>
+        {config.demoModel && <span className="mode"><i/>Demo available</span>}
         <button className="text-button plans-button" onClick={showPlans}><CreditCard size={15}/> Plans</button>
         {children}{account}
       </div>
@@ -110,37 +112,29 @@ function Plans({ config, getToken, close }: { config: Config; getToken: GetToken
   </dialog>;
 }
 
-function Preview() {
-  return <div className="preview" aria-hidden="true">
-    <div className="preview-top"><span className="preview-dots"><i/><i/><i/></span><span>debug-session</span><span className="preview-live"><i/> LIVE</span></div>
-    <div className="preview-body">
-      <div className="preview-label"><Terminal size={15}/> STACK TRACE</div>
-      <div className="preview-code"><span className="line-number">01</span><span className="code-error">TypeError: Cannot read properties</span><br/>
-        <span className="line-number">02</span>of undefined (reading <span className="code-key">'map'</span>)<br/>
-        <span className="line-number">03</span><span className="muted">at ProductList (ProductList.tsx:18)</span>
-      </div>
-      <div className="preview-response">
-        <span className="assistant-avatar"><Sparkles size={16}/></span>
-        <div><strong>Trace assistant</strong><p>The list may be undefined on the first render while your request is still loading.<span className="cursor"/></p></div>
-      </div>
-    </div>
-    <div className="preview-footer"><div className="mini-avatars"><span>A</span><span>B</span></div><span>2 developers · shared transcript</span></div>
-  </div>;
-}
-
 function Entry({ room, submit, signIn }: {
   room: string; submit: (name: string) => Promise<void>; signIn?: ReactNode;
 }) {
-  const [name, setName] = useState('');
+  const [name, setName] = useState(() => room ? sessionStorage.getItem(inviteNameKey(room)) ?? '' : '');
   const [invite, setInvite] = useState('');
   const [showInvite, setShowInvite] = useState(false);
+  const [nameConfirmed, setNameConfirmed] = useState(false);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
+    if (!name.trim()) { setError('Enter your display name.'); return; }
+    if (showInvite && !room) {
+      setNameConfirmed(true);
+      setError('');
+      return;
+    }
     setPending(true);
     setError('');
-    try { await submit(name); }
+    try {
+      await submit(name);
+      if (room) sessionStorage.removeItem(inviteNameKey(room));
+    }
     catch (failure) { setError(failure instanceof Error ? failure.message : 'Could not join the room.'); }
     finally { setPending(false); }
   }
@@ -149,19 +143,19 @@ function Entry({ room, submit, signIn }: {
     try {
       const url = new URL(invite.trim(), location.origin);
       if (url.origin !== location.origin || !/^\/room\/[A-Za-z0-9_-]{43}\/?$/.test(url.pathname)) throw new Error();
+      sessionStorage.setItem(inviteNameKey(url.pathname.split('/')[2]), name.trim());
       location.assign(url.pathname);
     } catch { setError('Paste a TraceTogether invite link from this server.'); }
   }
   return <main className="landing">
     <section className="hero">
       <div className="hero-copy">
-        <div className="eyebrow"><span className="eyebrow-icon"><Users size={14}/></span> PAIR DEBUGGING</div>
-        <h1>{room ? <>Join the<br/><em>debugging room.</em></> : <>Debug together.<br/><em>Stay in sync.</em></>}</h1>
-        <p className="hero-description">{room
-          ? 'Pick a display name to join your teammate and see the shared conversation.'
-          : 'A shared AI debugging room for two developers. Paste a trace, talk it through, and pass control when it’s their turn.'}</p>
+        <h1>{room || showInvite ? 'Join the workspace.' : 'A workspace for two developers.'}</h1>
+        <p className="hero-description">{showInvite && nameConfirmed ? `Paste the invite link to continue as ${name.trim()}.` : room || showInvite
+          ? 'Choose how your teammate will see you in the room.'
+          : 'Share a project, work through a bug, and review changes with an AI agent as you pair.'}</p>
         {error && <ErrorBanner>{error}</ErrorBanner>}
-        {signIn ?? (showInvite ? <form className="entry-form" onSubmit={openInvite}>
+        {signIn ?? (showInvite && nameConfirmed ? <form className="entry-form" onSubmit={openInvite}>
           <label htmlFor="invite">Invite link</label>
           <div className="entry-controls"><input id="invite" required value={invite} onChange={event => setInvite(event.target.value)} placeholder="Paste invite link"/>
             <button className="primary">Open link <ArrowRight size={16}/></button></div>
@@ -169,20 +163,19 @@ function Entry({ room, submit, signIn }: {
           <label htmlFor="display-name">Display name</label>
           <div className="entry-controls">
             <input id="display-name" required maxLength={32} value={name} onChange={event => setName(event.target.value)} placeholder="e.g. Alex"/>
-            <button className="primary" disabled={pending}>
-              {pending ? 'Connecting…' : room ? 'Join room' : 'Create room'} {room ? <ArrowRight size={17}/> : <Plus size={18}/>}
+            <button className="primary" disabled={pending || !name.trim()}>
+              {pending ? 'Connecting…' : room ? 'Join room' : showInvite ? 'Continue' : 'Create room'}
+              {room || showInvite ? <ArrowRight size={17}/> : <Plus size={18}/>}
             </button>
           </div>
         </form>)}
-        {!room && !signIn && <button className="text-button entry-link" onClick={() => { setShowInvite(!showInvite); setError(''); }}>
+        {!room && !signIn && <button className="text-button entry-link" onClick={() => { setShowInvite(!showInvite); setNameConfirmed(false); setError(''); }}>
           {showInvite ? <Plus size={16}/> : <Link2 size={16}/>}
           {showInvite ? 'Create a new room' : 'I have an invite link'} <ChevronRight size={15}/>
         </button>}
         {room && <a className="text-button entry-link" href="/"><ArrowDownLeft size={16}/> Back to home</a>}
       </div>
-      <Preview/>
     </section>
-    <footer className="landing-footer"><span><CodeXml size={16}/> Built for pair debugging</span><span><LockKeyhole size={14}/> Invite-only rooms</span></footer>
   </main>;
 }
 
@@ -247,7 +240,7 @@ function useRoom(access: Access, getToken: GetToken) {
     liveSocket.current.send(JSON.stringify(action));
     return true;
   }
-  return { state, connection, error, send };
+  return { state, connection, error, send, report: setError };
 }
 
 function TextContent({ text }: { text: string }) {
@@ -259,30 +252,44 @@ function TextContent({ text }: { text: string }) {
     return <pre key={index}>{language && <span className="code-language">{language}</span>}<code>{code}</code></pre>;
   });
 }
-function ChatMessage({ message, state, streaming }: { message: Message; state: RoomState; streaming: boolean }) {
+const providerNames: Record<Provider, string> = { demo: 'Demo', openai: 'OpenAI', gemini: 'Gemini', claude: 'Claude' };
+type Review = { edit: ProposedEdit; messageId: string; index: number };
+function ChatMessage({ message, state, streaming, onReview }: {
+  message: Message; state: RoomState; streaming: boolean; onReview: (review: Review) => void;
+}) {
   const assistant = message.role === 'assistant';
   const person = state.participants.find(participant => participant.id === message.author);
   return <article className={`chat-message ${assistant ? 'assistant' : ''}`} data-message={message.role} data-streaming={streaming || undefined}>
     <span className={assistant ? 'assistant-avatar' : 'avatar'}>
-      {assistant ? <Sparkles size={17}/> : person?.name.charAt(0).toUpperCase()}
+      {assistant ? <CodeXml size={15}/> : person?.name.charAt(0).toUpperCase()}
     </span>
     <div className="chat-message-body">
-      <div className="message-byline">{assistant ? 'Trace assistant' : person?.name}
+      <div className="message-byline">{assistant && message.agent
+        ? `${message.agent.mode === 'build' ? 'Build' : 'Debug'} · ${providerNames[message.agent.provider]}`
+        : assistant ? 'Assistant' : person?.name}
         {streaming && <span className="stream-label"><i/> Responding</span>}
       </div>
       <div className="message-text">
-        {assistant ? <TextContent text={message.text}/> : message.text}
+        {assistant ? <TextContent text={streaming ? message.text.replace(/^\x60{4}file [\s\S]*$/m, 'Preparing file changes…') : message.text}/> : message.text}
         {streaming && <span className="cursor"/>}
       </div>
+      {message.edits?.map((edit, index) => <button className="proposal-button" key={edit.path}
+        onClick={() => onReview({ edit, messageId: message.id, index })}>
+        <FileDiff size={15}/><span>{edit.path}</span><span>Review</span>
+      </button>)}
     </div>
   </article>;
 }
 
-function RoomView({ access, getToken }: { access: Access; getToken: GetToken }) {
-  const { state, connection, error, send } = useRoom(access, getToken);
+function RoomView({ access, getToken, config }: { access: Access; getToken: GetToken; config: Config }) {
+  const { state, connection, error, send, report } = useRoom(access, getToken);
   const [draft, setDraft] = useState('');
   const [copied, setCopied] = useState(false);
   const [showLink, setShowLink] = useState(false);
+  const [mode, setMode] = useState<Agent['mode']>('debug');
+  const [provider, setProvider] = useState(config.defaultProvider);
+  const [attached, setAttached] = useState<string[]>([]);
+  const [review, setReview] = useState<Review | null>(null);
   const pending = useRef<{ text: string; lastId?: string } | null>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const followScroll = useRef(true);
@@ -314,21 +321,42 @@ function RoomView({ access, getToken }: { access: Access; getToken: GetToken }) 
   }
   function submit() {
     if (!canPrompt || !draft.trim()) return;
-    if (send({ type: 'prompt', text: draft })) pending.current = { text: draft.trim(), lastId: lastMessage?.id };
+    if (send({ type: 'prompt', text: draft, agent: { mode, provider, files: attached } })) {
+      pending.current = { text: draft.trim(), lastId: lastMessage?.id };
+    }
   }
   return <main className="workspace">
     <div className="room-title">
-      <div><span className="room-kicker"><Terminal size={16}/> SHARED SESSION</span><h1>Debugging room</h1></div>
-      <button className="secondary" onClick={copyInvite}>{copied ? <Check size={17}/> : <Link2 size={17}/>}
-        {copied ? 'Invite copied' : 'Copy invite'}</button>
+      <h1>Debugging room</h1>
+      <div className="room-people" role="list" aria-label="Participants">
+        {[me, other].map((person, index) => <div key={index} className="person" role="listitem">
+          <span className={`avatar ${person ? '' : 'empty-avatar'}`}>{person ? person.name.charAt(0).toUpperCase() : <Plus size={13}/>}</span>
+          <span className="person-info">
+            <span className="person-name">{person?.name ?? 'Open seat'}{person && index === 0 && <small> (you)</small>}</span>
+            <span className="person-status"><i className={`presence ${live && person?.online ? 'online' : ''}`}/>
+              {person ? !live ? 'Checking connection' : person.online ? 'Online' : 'Offline' : 'Waiting for teammate'}
+            </span>
+          </span>
+          {person && person.id === state?.controllerId && <span className="control-badge">Control</span>}
+        </div>)}
+      </div>
+      <div className="room-actions">
+        <button className="secondary" disabled={!live || !inControl || !other} onClick={() => send({ type: 'handoff' })}>
+          <ArrowLeftRight size={15}/> Hand off control</button>
+        <button className="secondary" onClick={copyInvite}>{copied ? <Check size={15}/> : <Link2 size={15}/>}
+          {copied ? 'Invite copied' : 'Copy invite'}</button>
+      </div>
     </div>
     {showLink && <div className="manual-invite"><label htmlFor="manual-invite">Invite link</label>
       <input id="manual-invite" readOnly autoFocus value={location.href} onFocus={event => event.target.select()}/>
       <button className="icon-button" aria-label="Close invite link" onClick={() => setShowLink(false)}><X size={17}/></button>
     </div>}
     <div className="room-grid">
+      <Project storageKey={`tracetogether:workspace:${access.room}:${access.participantId}`}
+        project={state?.project} editable={Boolean(live && inControl)} attached={attached} setAttached={setAttached}
+        send={send} report={report} review={review} closeReview={() => setReview(null)}/>
       <section className="chat" aria-label="Shared conversation">
-        <div className="chat-header"><div><Terminal size={16}/> Transcript</div>
+        <div className="chat-header"><div><MessageSquare size={16}/> Agent</div>
           <span className={`status ${live ? 'online' : ''}`} role="status"><i/>{live ? 'Live' : connection === 'connecting' ? 'Connecting' : connection === 'reconnecting' ? 'Reconnecting' : 'Disconnected'}</span>
         </div>
         <div className="transcript" ref={transcript} onScroll={() => {
@@ -336,20 +364,34 @@ function RoomView({ access, getToken }: { access: Access; getToken: GetToken }) 
           followScroll.current = area.scrollHeight - area.scrollTop - area.clientHeight < 80;
         }}>
           {state && state.messages.length === 0 && <div className="empty">
-            <span className="empty-icon"><Terminal size={25}/></span><h2>Start with a stack trace</h2>
-            <p>Paste an error or a snippet and ask the assistant what to investigate.</p>
-            {canPrompt && <button className="text-button" onClick={() => { setDraft(sample); input.current?.focus(); }}>
-              Try a sample trace <ArrowRight size={15}/></button>}
+            <h2>{mode === 'debug' ? 'Investigate a bug' : 'Draft a project'}</h2>
+            <p>{mode === 'debug' ? 'Paste a trace or attach a saved file from the explorer.' : 'Describe what to build. Review the proposed files before applying them.'}</p>
+            {canPrompt && mode === 'debug' && <button className="text-button" onClick={() => { setDraft(sample); input.current?.focus(); }}>
+              <Terminal size={14}/> Try a sample trace</button>}
           </div>}
-          {state && state.messages.map(message => <ChatMessage key={message.id} message={message} state={state} streaming={false}/>)}
-          {state?.partial && <ChatMessage key={state.partial.id} message={state.partial} state={state} streaming/>}
+          {state && state.messages.map(message => <ChatMessage key={message.id} message={message} state={state} streaming={false} onReview={setReview}/>)}
+          {state?.partial && <ChatMessage key={state.partial.id} message={state.partial} state={state} streaming onReview={setReview}/>}
         </div>
         <div className="composer">
           {(error || state?.failure) && <ErrorBanner>{error || state?.failure}</ErrorBanner>}
           {state?.failure && live && inControl && <button className="secondary retry" onClick={() => send({ type: 'retry' })}>Retry response</button>}
+          <div className="agent-controls">
+            <div><label htmlFor="agent-mode">Mode</label><select id="agent-mode" value={mode} onChange={event => setMode(event.target.value as Agent['mode'])}>
+              <option value="debug">Debug</option><option value="build">Build</option>
+            </select></div>
+            <div><label htmlFor="agent-model">Model</label><select id="agent-model" value={provider} onChange={event => setProvider(event.target.value as Provider)}>
+              {config.models.filter(item => item.available).map(item => <option key={item.id} value={item.id}>
+                {item.name}{item.id === 'demo' ? '' : ` · ${item.model}`}
+              </option>)}
+            </select></div>
+          </div>
+          {attached.length > 0 && <div className="attachments" aria-label="Files attached to the next prompt">
+            {attached.map(path => <button key={path} type="button" title={path} aria-label={`Remove ${path}`}
+              onClick={() => setAttached(files => files.filter(item => item !== path))}>{path.split('/').at(-1)}<X size={12}/></button>)}
+          </div>}
           <form className={`prompt-box ${!canPrompt ? 'is-disabled' : ''}`} onSubmit={event => { event.preventDefault(); submit(); }}>
             <textarea ref={input} aria-label="Debugging prompt" maxLength={maxPrompt} value={draft} disabled={!canPrompt}
-              placeholder={canPrompt ? 'Paste a stack trace or ask a debugging question…' : !live ? 'Waiting for the room connection…' :
+              placeholder={canPrompt ? mode === 'debug' ? 'Paste a trace or ask about the code…' : 'Describe what you want to build…' : !live ? 'Waiting for the room connection…' :
                 !inControl ? `${controller?.name ?? 'Your teammate'} has control.` : state?.failure ? 'Retry the response to continue.' : 'The assistant is responding…'}
               onChange={event => setDraft(event.target.value)} onKeyDown={event => {
                 if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
@@ -364,23 +406,6 @@ function RoomView({ access, getToken }: { access: Access; getToken: GetToken }) 
           </div>
         </div>
       </section>
-      <aside className="room-side">
-        <section className="side-card">
-          <div className="side-heading"><Users size={17}/><h2>Participants</h2><span>{state?.participants.length ?? 0}/2</span></div>
-          {[me, other].map((person, index) => <div className="person" key={index}>
-            <span className={`avatar ${person ? '' : 'empty-avatar'}`}>{person ? person.name.charAt(0).toUpperCase() : <Plus size={17}/>}</span>
-            <div className="person-detail"><strong>{person?.name ?? 'Open seat'} {person && index === 0 && <small>(you)</small>}</strong>
-              <span className={person?.online ? 'person-online' : ''}><i/>{person ? person.online ? 'Online' : 'Offline' : 'Waiting for teammate'}</span></div>
-            {person && person.id === state?.controllerId && <span className="control-badge">Control</span>}
-          </div>)}
-        </section>
-        <section className="side-card handoff">
-          <div className="side-heading"><ArrowLeftRight size={17}/><h2>Prompt control</h2></div>
-          <p>{inControl ? 'You control the prompt box.' : controller ? `${controller.name} controls the prompt box.` : 'Waiting for the room state.'}</p>
-          <button className="secondary" disabled={!live || !inControl || !other} onClick={() => send({ type: 'handoff' })}>
-            <ArrowLeftRight size={16}/> Hand off control</button>
-        </section>
-      </aside>
     </div>
   </main>;
 }
@@ -407,15 +432,16 @@ function Shell({ config, getToken, identity, signIn, account }: {
     setRoom(value.room);
     setAccess(value);
   }
-  return <>
+  const inRoom = Boolean(access && !signIn);
+  return <div className={inRoom ? 'app-shell room-shell' : 'app-shell'}>
     <Topbar config={config} account={account} showPlans={() => setShowPlans(true)}/>
-    {access && !signIn ? <RoomView key={access.room} access={access} getToken={getToken}/>
+    {access && !signIn ? <RoomView key={access.room} access={access} getToken={getToken} config={config}/>
       : <Entry key={room} room={room} submit={enter} signIn={signIn}/>}
     {showPlans && <Plans config={config} getToken={getToken} close={() => {
       setShowPlans(false);
       if (location.search) history.replaceState(null, '', location.pathname);
     }}/>}
-  </>;
+  </div>;
 }
 function ClerkShell({ config }: { config: Config }) {
   const { isLoaded, isSignedIn, userId, getToken } = useAuth();

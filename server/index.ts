@@ -8,8 +8,9 @@ import { createClerkClient } from '@clerk/backend';
 import Stripe from 'stripe';
 import { WebSocket, WebSocketServer } from 'ws';
 import { maxPrompt, type Access, type Config, type Message, type Plan, type RoomState, type ServerEvent } from '../src/protocol.ts';
-import { authMode, host, modelMode, origin, port, prices } from './config.ts';
+import { authMode, defaultProvider, host, models, origin, port, prices } from './config.ts';
 import { generate } from './model.ts';
+import { extractEdits, projectStore, WorkspaceError, type PromptContext } from './workspace.ts';
 
 const file = resolve(process.env.DB_PATH || 'data/tracetogether.sqlite');
 mkdirSync(dirname(file), { recursive: true });
@@ -43,7 +44,10 @@ const insertMessage = db.prepare('INSERT INTO messages(id, room, role, author, t
 const setFailure = db.prepare('UPDATE rooms SET failure = ? WHERE id = ?');
 const room = (id: string) => roomById.get(id) as Room | undefined;
 const members = (id: string) => membersByRoom.all(id) as Member[];
-const messages = (id: string) => messagesByRoom.all(id) as Message[];
+const messages = (id: string): Message[] => (messagesByRoom.all(id) as Pick<Message, 'id' | 'role' | 'author' | 'text'>[]).map(message => ({
+  ...message,
+  ...(message.role === 'assistant' ? projects.readMeta(message.id) : { agent: projects.readContext(message.id)?.agent }),
+}));
 const hash = (secret: string) => createHash('sha256').update(secret).digest('hex');
 const randomToken = () => randomBytes(32).toString('base64url');
 const tokenShape = /^[A-Za-z0-9_-]{43}$/;
@@ -58,6 +62,9 @@ function transaction<T>(work: () => T): T {
     throw error;
   }
 }
+const projects = projectStore(db, transaction);
+const fallbackAgent = { provider: defaultProvider, mode: 'debug', files: [] } as const;
+const defaultContext = (): PromptContext => ({ agent: { ...fallbackAgent, files: [] }, files: [] });
 
 const env = process.env;
 const clerk = authMode === 'clerk'
@@ -68,7 +75,9 @@ const stripe = clerk && env.STRIPE_SECRET_KEY
   : null;
 const config: Config = {
   clerkKey: clerk ? env.CLERK_PUBLISHABLE_KEY! : null,
-  demoModel: modelMode === 'demo',
+  demoModel: defaultProvider === 'demo',
+  defaultProvider,
+  models,
   checkout: { pro: Boolean(stripe && prices.pro), studio: Boolean(stripe && prices.studio) },
 };
 class Rejection extends Error {
@@ -106,11 +115,12 @@ function snapshot(id: string): RoomState {
     messages: messages(id),
     partial,
     failure: partial ? null : current.failure,
+    project: projects.snapshot(id),
   };
 }
 function send(socket: WebSocket, event: ServerEvent) {
   if (socket.readyState !== WebSocket.OPEN) return;
-  if (socket.bufferedAmount > 2_000_000) {
+  if (socket.bufferedAmount > 12_000_000) {
     socket.terminate();
     return;
   }
@@ -213,7 +223,7 @@ app.use('/api', (error: unknown, _req: Request, res: Response, _next: express.Ne
 });
 
 const server = createServer(app);
-const wss = new WebSocketServer({ noServer: true, maxPayload: 96_000 });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 8_000_000 });
 server.on('upgrade', (req: IncomingMessage, socket, head) => {
   if (req.url !== '/socket' || req.headers.origin !== origin) {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
@@ -222,15 +232,18 @@ server.on('upgrade', (req: IncomingMessage, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws));
 });
 
-async function runGeneration(id: string, partial: Message) {
+async function runGeneration(id: string, partial: Message, context: PromptContext) {
   try {
-    for await (const text of generate(messages(id))) {
+    for await (const text of generate(messages(id), context)) {
       partial.text += text;
+      if (partial.text.length > 160_000) throw new Error('Response exceeds room limit.');
       broadcast(id, { type: 'delta', id: partial.id, text });
     }
     if (!partial.text.trim()) throw new Error('Empty reply.');
+    const { text, edits } = extractEdits(partial.text, context.files);
     transaction(() => {
-      insertMessage.run(partial.id, id, partial.role, null, partial.text);
+      insertMessage.run(partial.id, id, partial.role, null, text);
+      projects.writeMeta(partial.id, context.agent, edits);
       setFailure.run(null, id);
     });
   } catch (error) {
@@ -252,6 +265,22 @@ function handleAction(member: Member, action: Record<string, unknown>) {
     sync(id);
     return;
   }
+  if (action.type === 'project' || action.type === 'import' || action.type === 'save' || action.type === 'apply') {
+    switch (action.type) {
+      case 'project': projects.rename(id, action.name); break;
+      case 'import': projects.import(id, action.files); break;
+      case 'save': projects.save(id, action, action.version); break;
+      case 'apply': {
+        const message = messages(id).find(item => item.role === 'assistant' && item.id === action.messageId);
+        const edit = typeof action.index === 'number' ? message?.edits?.[action.index] : undefined;
+        if (!edit) throw new WorkspaceError('This proposed edit is unavailable.');
+        projects.save(id, edit, edit.version);
+        break;
+      }
+    }
+    sync(id);
+    return;
+  }
   if (action.type !== 'prompt' && action.type !== 'retry') throw new Rejection(400, 'Unknown room action.');
   if (active.has(id)) throw new Rejection(409, 'The assistant is already responding.');
   if (action.type === 'retry' && !current.failure) throw new Rejection(409, 'There is no failed response to retry.');
@@ -260,14 +289,27 @@ function handleAction(member: Member, action: Record<string, unknown>) {
   if (action.type === 'prompt' && (!prompt || prompt.length > maxPrompt)) {
     throw new Rejection(400, `Enter a prompt between 1 and ${maxPrompt.toLocaleString('en-US')} characters.`);
   }
+  const previous = action.type === 'retry' ? messages(id).at(-1) : undefined;
+  const context = previous ? projects.readContext(previous.id) ?? defaultContext()
+    : projects.context(id, action.agent, defaultContext().agent, models);
+  const provider = context.agent.provider;
+  const configured = models.find(item => item.id === provider && item.available);
+  if (!configured || (context.model && context.model !== configured.model)) {
+    throw new WorkspaceError('The model used for this prompt is unavailable. Restore its server configuration to retry.');
+  }
+  context.model = provider === 'demo' ? undefined : configured.model;
   transaction(() => {
-    if (action.type === 'prompt') insertMessage.run(randomUUID(), id, 'user', member.id, prompt);
+    if (action.type === 'prompt') {
+      const promptId = randomUUID();
+      insertMessage.run(promptId, id, 'user', member.id, prompt);
+      projects.writeContext(promptId, context);
+    }
     setFailure.run('The assistant response was interrupted. The controller can retry the last prompt.', id);
   });
-  const partial: Message = { id: randomUUID(), role: 'assistant', author: null, text: '' };
+  const partial: Message = { id: randomUUID(), role: 'assistant', author: null, text: '', agent: context.agent };
   active.set(id, partial);
   sync(id);
-  void runGeneration(id, partial);
+  void runGeneration(id, partial, context);
 }
 
 const alive = new WeakSet<WebSocket>();
@@ -312,7 +354,7 @@ wss.on('connection', (socket) => {
       peers.set(member.room, group);
       sync(member.room);
     } catch (error) {
-      const message = error instanceof Rejection ? error.message
+      const message = error instanceof Rejection || error instanceof WorkspaceError ? error.message
         : error instanceof SyntaxError ? 'Invalid message.' : 'The room could not process that action.';
       send(socket, { type: 'error', message });
       if (!peer) socket.close(4401);
@@ -334,7 +376,17 @@ if (process.argv.includes('--static')) {
   app.get(['/', '/room/:id'], (_req, res) => { res.sendFile(resolve('dist/index.html')); });
 } else {
   const { createServer: createVite } = await import('vite');
-  const vite = await createVite({ server: { middlewareMode: true, hmr: false }, appType: 'spa' });
+  const vite = await createVite({
+    server: { middlewareMode: true, hmr: false, ws: false },
+    optimizeDeps: {
+      include: [
+        'codemirror', '@codemirror/state', '@codemirror/view', '@codemirror/language', '@lezer/highlight',
+        '@codemirror/lang-javascript', '@codemirror/lang-json', '@codemirror/lang-css',
+        '@codemirror/lang-html', '@codemirror/lang-python',
+      ],
+    },
+    appType: 'spa',
+  });
   app.use(vite.middlewares);
 }
 server.listen(port, host, () => console.log(`TraceTogether available at ${origin}`));
