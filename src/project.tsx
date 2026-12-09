@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Check, ChevronRight, CodeXml, Download, File, FilePlus2, FolderOpen, Pencil, Save, Upload, X } from 'lucide-react';
+import { Check, ChevronRight, CodeXml, Download, File, FilePlus2, FolderOpen, History, Pencil, Save, Upload, X } from 'lucide-react';
 import { CodeEditor } from './editor';
+import { Dialog, download, exportWorkspace, LineDiff } from './workspace-tools';
 import {
   maxContextFiles, maxFiles, maxFileSize, maxProjectSize, validFilePath,
   type Action, type ProjectFile, type ProposedEdit, type RoomState,
@@ -15,6 +16,7 @@ type Props = {
   report: (message: string) => void; review: Review | null; closeReview: () => void;
   onOpenFileChange: (path: string | undefined) => void;
   generateForFile?: (path: string) => void;
+  history?: { path: string; versions: ProjectFile[] };
 };
 const emptyProject: RoomState['project'] = { name: 'Untitled project', files: [] };
 const shortName = (path: string) => path.split('/').at(-1)!;
@@ -78,10 +80,7 @@ function EditReview({ review, file, editable, hasDraft, close, send }: {
     onCancel={event => { event.preventDefault(); close(); }}>
     <div className="dialog-title"><h2 id="review-title">Review change</h2><button className="icon-button" aria-label="Close review" onClick={close}><X size={19}/></button></div>
     <p><code>{review.edit.path}</code></p>
-    <div className="change-columns">
-      <div><h3>Current file</h3><pre>{file?.text ?? 'New file'}</pre></div>
-      <div><h3>Proposed file</h3><pre>{review.edit.text || '(empty file)'}</pre></div>
-    </div>
+    <LineDiff before={file?.text ?? ''} after={review.edit.text}/>
     <div className="review-actions">
       <span role="status">{alreadyApplied ? 'Already applied' : stale ? 'The base file changed. Request a new proposal.'
         : hasDraft ? 'Save or discard your local draft first.' : !editable ? 'Only the controller can apply this.' : ''}</span>
@@ -92,9 +91,37 @@ function EditReview({ review, file, editable, hasDraft, close, send }: {
   </dialog>;
 }
 
+function FileHistory({ file, versions, canRestore, close, restore }: {
+  file: ProjectFile; versions: ProjectFile[] | undefined; canRestore: boolean; close: () => void;
+  restore: (version: number) => void;
+}) {
+  const [selected, setSelected] = useState<number>();
+  const version = versions?.find(item => item.version === selected)
+    ?? versions?.find(item => item.version < file.version);
+  return <Dialog title="File history" close={close}>
+    <p><code>{file.path}</code></p>
+    {!versions ? <p role="status">Loading history…</p> : <>
+      <label className="history-select">Version<select value={version?.version ?? file.version}
+        onChange={event => setSelected(Number(event.target.value))}>
+        {versions.map(item => <option key={item.version} value={item.version}>
+          Version {item.version}{item.version === file.version ? ' (current)' : ''}
+        </option>)}
+      </select></label>
+      {version && version.version !== file.version
+        ? <LineDiff before={file.text} after={version.text}/>
+        : <p className="quiet-note">Choose an earlier revision to compare it with the current file.</p>}
+      <div className="review-actions">
+        <p className="quiet-note">Restoring adds a new version to history.</p>
+        <button className="primary" disabled={!version || version.version === file.version || !canRestore}
+          onClick={() => { if (version) restore(version.version); }}>Restore version</button>
+      </div>
+    </>}
+  </Dialog>;
+}
+
 export function Project({
   storageKey, project = emptyProject, editable, attached, setAttached, send, report, review, closeReview,
-  onOpenFileChange, generateForFile,
+  onOpenFileChange, generateForFile, history,
 }: Props) {
   const [restored] = useState(() => restoreWorkspace(storageKey));
   const [selected, setSelected] = useState(restored.selected);
@@ -105,6 +132,8 @@ export function Project({
   const [name, setName] = useState('');
   const [importing, setImporting] = useState(false);
   const [importNote, setImportNote] = useState('');
+  const [historyPath, setHistoryPath] = useState<string>();
+  const [exporting, setExporting] = useState(false);
   const pendingSaves = useRef(new Map<string, Draft>());
   const upload = useRef<HTMLInputElement>(null);
   const folderUpload = useRef<HTMLInputElement>(null);
@@ -225,14 +254,13 @@ export function Project({
   }
   function downloadFile() {
     if (!file) return;
-    const uri = URL.createObjectURL(new Blob([draft?.text ?? file.text], { type: 'text/plain;charset=utf-8' }));
-    const download = document.createElement('a');
-    download.href = uri;
-    download.download = shortName(file.path);
-    document.body.append(download);
-    download.click();
-    download.remove();
-    setTimeout(() => URL.revokeObjectURL(uri), 60_000);
+    download(new Blob([draft?.text ?? file.text], { type: 'text/plain;charset=utf-8' }), shortName(file.path));
+  }
+  async function downloadProject() {
+    setExporting(true);
+    try { await exportWorkspace(project.name, project.files); }
+    catch { report('Could not export the workspace. Try again.'); }
+    finally { setExporting(false); }
   }
   function renderFolder(node: FolderNode) {
     return <>
@@ -281,6 +309,8 @@ export function Project({
         {renderFolder(tree)}
       </div>
       {(importing || importNote) && <p className="import-note" role="status">{importing ? 'Reading selected files…' : importNote}</p>}
+      <div className="explorer-footer"><button className="text-button" disabled={!project.files.length || exporting}
+        onClick={() => void downloadProject()}><Download size={14}/> {exporting ? 'Exporting…' : 'Export project ZIP'}</button></div>
     </aside>
     <section className="editor-panel" aria-label="Project editor">
       {tabs.length > 0 && <div className="file-tabs" aria-label="Open files">
@@ -294,6 +324,9 @@ export function Project({
         <div className="editor-toolbar">
           <span>{file.path.split('/').map((piece, index) => <span key={index}>{index > 0 && <ChevronRight size={12}/>} {piece}</span>)}</span>
           <div className="editor-tools">
+            <button className="text-button" aria-label="File history" title="File history" onClick={() => {
+              if (send({ type: 'history', path: file.path })) setHistoryPath(file.path);
+            }}><History size={14}/> <span>History</span></button>
             {!file.text.trim() && !dirty && generateForFile && <button className="text-button" aria-label="Generate code for this file"
               title="Generate code for this file" onClick={() => generateForFile(file.path)}><CodeXml size={14}/> <span>Generate code</span></button>}
             <button className="text-button" aria-label="Save to device" title="Download this file to your device" onClick={downloadFile}><Download size={14}/> <span>Download</span></button>
@@ -327,5 +360,10 @@ export function Project({
     {review && <EditReview key={`${review.messageId}:${review.index}`} review={review}
       file={project.files.find(item => item.path === review.edit.path)} editable={editable}
       hasDraft={Boolean(drafts[review.edit.path])} close={closeReview} send={send}/>}
+    {file && historyPath === file.path && <FileHistory key={file.path} file={file}
+      versions={history?.path === file.path ? history.versions : undefined} canRestore={editable && !dirty}
+      close={() => setHistoryPath(undefined)} restore={version => {
+        if (send({ type: 'restore', path: file.path, version, currentVersion: file.version })) setHistoryPath(undefined);
+      }}/>}
   </>;
 }

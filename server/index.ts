@@ -11,6 +11,7 @@ import { maxPrompt, type Access, type Config, type InviteRoster, type Message, t
 import { authMode, defaultProvider, host, models, origin, port, prices } from './config.ts';
 import { generate, modelFailureMessage } from './model.ts';
 import { extractEdits, projectStore, WorkspaceError, type PromptContext } from './workspace.ts';
+import { entitlementStore, verifiedPurchase } from './entitlements.ts';
 
 const file = resolve(process.env.DB_PATH || 'data/tracetogether.sqlite');
 mkdirSync(dirname(file), { recursive: true });
@@ -63,6 +64,8 @@ function transaction<T>(work: () => T): T {
   }
 }
 const projects = projectStore(db, transaction);
+const entitlements = entitlementStore(db);
+const roomUsage = (id: string) => entitlements.usage(id, members(id)[0]?.account ?? null);
 const fallbackAgent = { provider: defaultProvider, mode: 'debug', files: [] } as const;
 const defaultContext = (): PromptContext => ({ agent: { ...fallbackAgent, files: [] }, files: [] });
 
@@ -124,6 +127,7 @@ function snapshot(id: string): RoomState {
     partial,
     failure: partial ? null : current.failure,
     project: projects.snapshot(id),
+    usage: roomUsage(id),
   };
 }
 function send(socket: WebSocket, event: ServerEvent) {
@@ -155,6 +159,32 @@ function addMember(id: string, name: string, account: string | null, participant
 
 const app = express();
 app.disable('x-powered-by');
+async function fulfillCheckout(sessionId: string, expectedAccount?: string) {
+  const session = await stripe!.checkout.sessions.retrieve(sessionId, { expand: ['line_items'] });
+  if (expectedAccount && session.client_reference_id !== expectedAccount) throw new Rejection(404, 'Checkout session unavailable.');
+  const purchase = verifiedPurchase(session, prices);
+  if (purchase) {
+    entitlements.grant(purchase.account, purchase.plan);
+    for (const id of peers.keys()) if (members(id)[0]?.account === purchase.account) sync(id);
+  }
+  return { status: session.payment_status, tier: entitlements.tierFor(session.client_reference_id) };
+}
+app.post('/api/stripe/webhook', express.raw({ type: 'application/json', limit: '256kb' }), async (req, res) => {
+  const secret = env.STRIPE_WEBHOOK_SECRET;
+  const signature = req.get('stripe-signature');
+  if (!stripe || !secret) throw new Rejection(404, 'Stripe webhooks are unavailable.');
+  let event: Stripe.Event;
+  try {
+    if (!signature || !Buffer.isBuffer(req.body)) throw new Error('Signature or body missing.');
+    event = stripe.webhooks.constructEvent(req.body, signature, secret);
+  } catch {
+    throw new Rejection(400, 'Invalid Stripe webhook signature.');
+  }
+  if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
+    await fulfillCheckout(event.data.object.id);
+  }
+  res.sendStatus(200);
+});
 app.use('/api', (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method === 'POST' && req.get('origin') !== origin) {
@@ -208,11 +238,13 @@ app.post('/api/checkout', async (req, res) => {
   if (plan !== 'pro' && plan !== 'studio') throw new Rejection(400, 'Choose a paid plan.');
   const price = prices[plan];
   if (!account || !stripe || !price) throw new Rejection(503, 'Checkout is unavailable in this environment.');
+  const existingTier = entitlements.tierFor(account);
+  if (existingTier === 'studio' || existingTier === plan) throw new Rejection(409, 'Your account already has this plan or a higher plan.');
   const session = await stripe.checkout.sessions.create({
     mode: 'payment',
     line_items: [{ price, quantity: 1 }],
     client_reference_id: account,
-    metadata: { plan },
+    metadata: { plan, application: 'tracetogether' },
     success_url: `${origin}/?plans=success&checkout={CHECKOUT_SESSION_ID}`,
     cancel_url: `${origin}/?plans=cancel`,
   });
@@ -224,9 +256,7 @@ app.get('/api/checkout/:id', async (req, res) => {
   if (!account || !stripe || !/^cs_(test|live)_[A-Za-z0-9]+$/.test(req.params.id)) {
     throw new Rejection(404, 'Checkout session unavailable.');
   }
-  const session = await stripe.checkout.sessions.retrieve(req.params.id);
-  if (session.client_reference_id !== account) throw new Rejection(404, 'Checkout session unavailable.');
-  res.json({ status: session.payment_status });
+  res.json(await fulfillCheckout(req.params.id, account));
 });
 app.use('/api', (_req, res) => { res.status(404).json({ error: 'Unknown endpoint.' }); });
 app.use('/api', (error: unknown, _req: Request, res: Response, _next: express.NextFunction) => {
@@ -274,10 +304,25 @@ async function runGeneration(id: string, promptId: string, partial: Message, con
     sync(id);
   }
 }
-function handleAction(member: Member, action: Record<string, unknown>) {
+function handleAction(member: Member, action: Record<string, unknown>, socket: WebSocket) {
   const id = member.room;
   const current = room(id)!;
+  if (action.type === 'history') {
+    const versions = projects.history(id, action.path);
+    send(socket, { type: 'history', path: versions[0].path, versions });
+    return;
+  }
   if (current.controllerId !== member.id) throw new Rejection(403, 'Only the current controller can do that.');
+  if (action.type === 'set-limit') {
+    const limit = action.limit;
+    const { ceiling } = roomUsage(id);
+    if (limit !== null && (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > ceiling)) {
+      throw new Rejection(400, `Choose a room limit between 1 and ${ceiling}.`);
+    }
+    entitlements.setLimit(id, limit);
+    sync(id);
+    return;
+  }
   if (action.type === 'handoff') {
     const other = members(id).find((item) => item.id !== member.id);
     if (!other) throw new Rejection(409, 'Invite another developer before handing off control.');
@@ -285,11 +330,12 @@ function handleAction(member: Member, action: Record<string, unknown>) {
     sync(id);
     return;
   }
-  if (action.type === 'project' || action.type === 'import' || action.type === 'save' || action.type === 'apply') {
+  if (action.type === 'project' || action.type === 'import' || action.type === 'save' || action.type === 'apply' || action.type === 'restore') {
     switch (action.type) {
       case 'project': projects.rename(id, action.name); break;
       case 'import': projects.import(id, action.files); break;
       case 'save': projects.save(id, action, action.version); break;
+      case 'restore': projects.restore(id, action.path, action.version, action.currentVersion); break;
       case 'apply': {
         const message = messages(id).find(item => item.role === 'assistant' && item.id === action.messageId);
         const edit = typeof action.index === 'number' ? message?.edits?.[action.index] : undefined;
@@ -321,6 +367,9 @@ function handleAction(member: Member, action: Record<string, unknown>) {
   context.model = provider === 'demo' ? undefined : configured.model;
   const promptId = previous?.id ?? randomUUID();
   transaction(() => {
+    const usage = roomUsage(id);
+    if (usage.used >= usage.limit) throw new Rejection(429, 'This room has reached its AI request limit. The controller can review the room limit.');
+    entitlements.consume(id);
     if (action.type === 'prompt') {
       insertMessage.run(promptId, id, 'user', member.id, prompt);
     }
@@ -354,7 +403,7 @@ wss.on('connection', (socket) => {
       const data = JSON.parse(raw.toString()) as Record<string, unknown>;
       if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Rejection(400, 'Invalid message.');
       if (peer) {
-        handleAction(peer.member, data);
+        handleAction(peer.member, data, socket);
         return;
       }
       if (authenticating) return;

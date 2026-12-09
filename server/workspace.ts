@@ -47,6 +47,21 @@ export function projectStore(db: DatabaseSync, transaction: <T>(work: () => T) =
     CREATE TABLE IF NOT EXISTS assistant_meta (
       id TEXT PRIMARY KEY REFERENCES messages(id), value TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS project_file_versions (
+      room TEXT NOT NULL, path TEXT NOT NULL COLLATE NOCASE, version INTEGER NOT NULL, text TEXT NOT NULL,
+      PRIMARY KEY(room, path, version),
+      FOREIGN KEY(room, path) REFERENCES project_files(room, path)
+    ) STRICT;
+    INSERT OR IGNORE INTO project_file_versions SELECT room, path, version, text FROM project_files;
+    CREATE TRIGGER IF NOT EXISTS record_first_file_version AFTER INSERT ON project_files
+    BEGIN
+      INSERT INTO project_file_versions VALUES(NEW.room, NEW.path, NEW.version, NEW.text);
+    END;
+    CREATE TRIGGER IF NOT EXISTS record_updated_file_version AFTER UPDATE OF version ON project_files
+    BEGIN
+      INSERT INTO project_file_versions VALUES(NEW.room, NEW.path, NEW.version, NEW.text);
+      DELETE FROM project_file_versions WHERE room = NEW.room AND path = NEW.path AND version <= NEW.version - 20;
+    END;
   `);
   const all = db.prepare('SELECT path, text, version FROM project_files WHERE room = ? ORDER BY path');
   const byPath = db.prepare('SELECT path, text, version FROM project_files WHERE room = ? AND path = ?');
@@ -57,6 +72,8 @@ export function projectStore(db: DatabaseSync, transaction: <T>(work: () => T) =
   const nameFor = db.prepare('SELECT name FROM projects WHERE room = ?');
   const readContext = db.prepare('SELECT value FROM prompt_context WHERE id = ?');
   const readMeta = db.prepare('SELECT value FROM assistant_meta WHERE id = ?');
+  const history = db.prepare('SELECT path, version, text FROM project_file_versions WHERE room = ? AND path = ? ORDER BY version DESC');
+  const revision = db.prepare('SELECT path, text FROM project_file_versions WHERE room = ? AND path = ? AND version = ?');
 
   function checkLimits(files: { path: string; text: string }[]) {
     const paths = new Set(files.map(file => file.path.toLowerCase()));
@@ -99,6 +116,18 @@ export function projectStore(db: DatabaseSync, transaction: <T>(work: () => T) =
       });
     },
     save,
+    history(room: string, path: unknown) {
+      if (typeof path !== 'string' || !validFilePath(path) || !getFile(room, path)) throw new WorkspaceError('This workspace file is unavailable.');
+      return history.all(room, path) as ProjectFile[];
+    },
+    restore(room: string, path: unknown, version: unknown, currentVersion: unknown) {
+      if (typeof path !== 'string' || typeof version !== 'number' || !Number.isSafeInteger(version) || !validFilePath(path)) {
+        throw new WorkspaceError('Choose an available file version.');
+      }
+      const saved = revision.get(room, path, version);
+      if (!saved || version === currentVersion) throw new WorkspaceError('Choose an earlier file version.');
+      save(room, saved, currentVersion);
+    },
     readContext(id: string): PromptContext | undefined {
       const row = readContext.get(id);
       return row && JSON.parse(row.value as string);

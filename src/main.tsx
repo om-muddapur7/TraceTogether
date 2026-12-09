@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ClerkProvider, SignInButton, UserButton, useAuth } from '@clerk/react';
 import {
   Activity, ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUp, Check, ChevronRight, CircleAlert,
-  CodeXml, CreditCard, FileDiff, Link2, MessageSquare, Plus, Terminal, X,
+  CodeXml, CreditCard, FileDiff, Link2, MessageSquare, Moon, Plus, SlidersHorizontal, Sun, Terminal, X,
 } from 'lucide-react';
-import { maxPrompt, type Access, type Action, type Agent, type Config, type InviteRoster, type Message, type Plan, type ProposedEdit, type Provider, type RoomState, type ServerEvent } from './protocol';
+import { maxPrompt, planLimits, type Access, type Action, type Agent, type Config, type InviteRoster, type Message, type Plan, type ProjectFile, type ProposedEdit, type Provider, type RoomState, type ServerEvent, type Tier } from './protocol';
 import { Project } from './project';
+import { ContextControls } from './workspace-tools';
 import './style.css';
 
 type GetToken = () => Promise<string | null>;
@@ -18,9 +19,9 @@ function roomRoute() {
 const inviteNameKey = (room: string) => `tracetogether:invite-name:${room}`;
 const sample = "TypeError: Cannot read properties of undefined (reading 'map')\n    at ProductList (ProductList.tsx:18:23)\n\nWhy does this happen on the first render?";
 const plans = [
-  { id: 'free', name: 'Free', description: 'The shared debugging prototype.', price: 'Free' },
-  { id: 'pro', name: 'Pro', description: 'A one-time contribution from an individual developer.', price: 'Set at checkout' },
-  { id: 'studio', name: 'Studio', description: 'A larger one-time contribution from a team.', price: 'Set at checkout' },
+  { id: 'free', name: 'Free', price: 'Free' },
+  { id: 'pro', name: 'Pro', price: 'One-time upgrade' },
+  { id: 'studio', name: 'Studio', price: 'One-time upgrade' },
 ] as const;
 
 async function api<T>(path: string, token: string | null, body?: object): Promise<T> {
@@ -64,6 +65,21 @@ function Brand() {
     <span>Trace<span className="brand-accent">Together</span></span>
   </a>;
 }
+function ThemeToggle() {
+  const [dark, setDark] = useState(() => {
+    const saved = localStorage.getItem('tracetogether:theme');
+    return saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+  useLayoutEffect(() => {
+    const theme = dark ? 'dark' : 'light';
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('tracetogether:theme', theme);
+  }, [dark]);
+  const action = `Switch to ${dark ? 'light' : 'dark'} mode`;
+  return <button className="icon-button theme-toggle" aria-label={action} title={action} onClick={() => setDark(value => !value)}>
+    {dark ? <Sun size={17}/> : <Moon size={17}/>}
+  </button>;
+}
 function Topbar({ children, account, config, showPlans }: {
   children?: ReactNode; account?: ReactNode; config: Config; showPlans: () => void;
 }) {
@@ -73,7 +89,7 @@ function Topbar({ children, account, config, showPlans }: {
       <div className="topbar-right">
         {config.demoModel && <span className="mode"><i/>Demo available</span>}
         <button className="text-button plans-button" onClick={showPlans}><CreditCard size={15}/> Plans</button>
-        {children}{account}
+        <ThemeToggle/>{children}{account}
       </div>
     </div>
   </header>;
@@ -92,9 +108,9 @@ function Plans({ config, getToken, close }: { config: Config; getToken: GetToken
     const session = new URLSearchParams(location.search).get('checkout');
     if (!session) return;
     let active = true;
-    getToken().then(token => api<{ status: string }>(`/api/checkout/${encodeURIComponent(session)}`, token))
+    getToken().then(token => api<{ status: string; tier: Tier }>(`/api/checkout/${encodeURIComponent(session)}`, token))
       .then(result => {
-        if (active) setMessage(result.status === 'paid' ? 'Stripe confirmed your payment.' : 'Stripe is still processing your payment.');
+        if (active) setMessage(result.status === 'paid' ? `Stripe confirmed your payment. Your plan is ${result.tier}.` : 'Stripe is still processing your payment.');
       })
       .catch(() => { if (active) setMessage('Payment status is unavailable. Check your Stripe receipt.'); });
     return () => { active = false; };
@@ -112,11 +128,11 @@ function Plans({ config, getToken, close }: { config: Config; getToken: GetToken
   }
   return <dialog ref={modal} className="plan-dialog" aria-labelledby="plans-title" onCancel={event => { event.preventDefault(); close(); }}>
     <div className="dialog-title"><h2 id="plans-title">Plans</h2><button className="icon-button" aria-label="Close plans" onClick={close}><X size={20}/></button></div>
-    <p>All three options include the same two-person debugging room.</p>
+    <p>The room owner’s plan sets its maximum AI request allowance.</p>
     {message && <p role="status" className="checkout-feedback">{message}</p>}
     <div className="plan-grid">
       {plans.map(plan => <article className="plan" key={plan.id}>
-        <h3>{plan.name}</h3><strong>{plan.price}</strong><p>{plan.description}</p>
+        <h3>{plan.name}</h3><strong>{planLimits[plan.id]} AI requests per room</strong><p>{plan.price}</p>
         {plan.id === 'free'
           ? <button className="secondary" onClick={close}>Use Free</button>
           : config.checkout[plan.id]
@@ -206,10 +222,10 @@ function Entry({ room, submit, signIn, getToken, resume, accountAlreadyJoined }:
   return <main className="landing">
     <section className="hero">
       <div className="hero-copy">
-        <h1>{room || showInvite ? 'Join the workspace.' : 'A workspace for two developers.'}</h1>
+        <h1>{room || showInvite ? 'Join a room' : 'Create a room'}</h1>
         <p className="hero-description">{showInvite && nameConfirmed ? `Paste the invite link to continue as ${name.trim()}.` : room || showInvite
           ? 'Choose how your teammate will see you in the room.'
-          : 'Share a project, work through a bug, and review changes with an AI agent as you pair.'}</p>
+          : 'Start a shared coding session, then invite your teammate.'}</p>
         {error && <ErrorBanner>{error}</ErrorBanner>}
         {room && !signIn && <InviteParticipants room={room} getToken={getToken}/>}
         {resume && !signIn && <div className="resume-invite">
@@ -242,6 +258,7 @@ function Entry({ room, submit, signIn, getToken, resume, accountAlreadyJoined }:
 
 function useRoom(access: Access, getToken: GetToken) {
   const [state, setState] = useState<RoomState | null>(null);
+  const [history, setHistory] = useState<{ path: string; versions: ProjectFile[] }>();
   const [connection, setConnection] = useState<'connecting' | 'connected' | 'reconnecting' | 'disconnected'>('connecting');
   const [error, setError] = useState('');
   const liveSocket = useRef<WebSocket | null>(null);
@@ -273,7 +290,8 @@ function useRoom(access: Access, getToken: GetToken) {
           setState(current => current?.partial?.id === event.id
             ? { ...current, partial: { ...current.partial, text: current.partial.text + event.text } }
             : current);
-        } else setError(event.message);
+        } else if (event.type === 'history') setHistory({ path: event.path, versions: event.versions });
+        else setError(event.message);
       };
       socket.onclose = event => {
         if (stopped) return;
@@ -298,10 +316,11 @@ function useRoom(access: Access, getToken: GetToken) {
       return false;
     }
     setError('');
+    if (action.type === 'history') setHistory(undefined);
     liveSocket.current.send(JSON.stringify(action));
     return true;
   }
-  return { state, connection, error, send, report: setError };
+  return { state, connection, error, send, report: setError, history };
 }
 
 function TextContent({ text }: { text: string }) {
@@ -343,10 +362,11 @@ function ChatMessage({ message, state, streaming, onReview }: {
 }
 
 function RoomView({ access, getToken, config }: { access: Access; getToken: GetToken; config: Config }) {
-  const { state, connection, error, send, report } = useRoom(access, getToken);
+  const { state, connection, error, send, report, history } = useRoom(access, getToken);
   const [draft, setDraft] = useState('');
   const [copied, setCopied] = useState(false);
   const [showLink, setShowLink] = useState(false);
+  const [showContext, setShowContext] = useState(false);
   const [mode, setMode] = useState<Agent['mode']>('debug');
   const [provider, setProvider] = useState(config.defaultProvider);
   const [attached, setAttached] = useState<string[]>([]);
@@ -361,7 +381,8 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
   const controller = state?.participants.find(person => person.id === state.controllerId);
   const inControl = state?.controllerId === access.participantId;
   const live = connection === 'connected';
-  const canPrompt = live && inControl && !state?.partial && !state?.failure;
+  const limitReached = Boolean(state && state.usage.used >= state.usage.limit);
+  const canPrompt = live && inControl && !limitReached && !state?.partial && !state?.failure;
   const fileCount = state?.project.files.length ?? 0;
   const emptyOpenFile = state?.project.files.find(file => file.path === openFile && !file.text.trim());
   const lastMessage = state?.messages.at(-1);
@@ -396,6 +417,8 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
     input.current?.focus();
   }
   return <main className="workspace">
+    {showContext && state && <ContextControls files={state.project.files} attached={attached} usage={state.usage}
+      canManage={live && inControl} send={send} close={() => setShowContext(false)}/>}
     <div className="room-title">
       <div className="room-heading"><h1>Debugging room</h1><span className="room-label" title="Room reference">Room {access.room.slice(0, 6)}</span></div>
       <div className="room-people" role="list" aria-label="Participants">
@@ -425,10 +448,14 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
       <Project storageKey={`tracetogether:workspace:${access.room}:${access.participantId}`}
         project={state?.project} editable={Boolean(live && inControl)} attached={attached} setAttached={setAttached}
         send={send} report={report} review={review} closeReview={() => setReview(null)}
-        onOpenFileChange={setOpenFile} generateForFile={canPrompt ? promptForFile : undefined}/>
+        onOpenFileChange={setOpenFile} generateForFile={canPrompt ? promptForFile : undefined} history={history}/>
       <section className="chat" aria-label="Shared conversation">
         <div className="chat-header"><div><MessageSquare size={16}/> Agent</div>
-          <span className={`status ${live ? 'online' : ''}`} role="status"><i/>{live ? 'Live' : connection === 'connecting' ? 'Connecting' : connection === 'reconnecting' ? 'Reconnecting' : 'Disconnected'}</span>
+          <div className="chat-header-actions">
+            <button className="icon-button" aria-label="Context and limits" title="Context and limits" disabled={!state}
+              onClick={() => setShowContext(true)}><SlidersHorizontal size={16}/></button>
+            <span className={`status ${live ? 'online' : ''}`} role="status"><i/>{live ? 'Live' : connection === 'connecting' ? 'Connecting' : connection === 'reconnecting' ? 'Reconnecting' : 'Disconnected'}</span>
+          </div>
         </div>
         <div className="transcript" ref={transcript} onScroll={() => {
           const area = transcript.current!;
@@ -446,8 +473,8 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
         <div className="composer">
           {(error || state?.failure) && <ErrorBanner>{error || state?.failure}</ErrorBanner>}
           {state?.failure && live && inControl && <div className="retry-actions">
-            <button className="secondary" onClick={() => send({ type: 'retry' })}>Retry response</button>
-            <button className="secondary" onClick={() =>
+            <button className="secondary" disabled={limitReached} onClick={() => send({ type: 'retry' })}>Retry response</button>
+            <button className="secondary" disabled={limitReached} onClick={() =>
               send({ type: 'retry', agent: { mode, provider, files: attached, activeFile: openFile } })}>
               {attached.length ? 'Retry with selected files' : 'Retry with current settings'}
             </button>
@@ -474,7 +501,7 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
             <textarea ref={input} aria-label="Debugging prompt" maxLength={maxPrompt} value={draft} disabled={!canPrompt}
               placeholder={canPrompt ? emptyOpenFile ? `Ask the agent to fill ${emptyOpenFile.path}…`
                 : mode === 'debug' ? 'Paste a trace or ask about the code…' : 'Describe what you want to build…' : !live ? 'Waiting for the room connection…' :
-                !inControl ? `${controller?.name ?? 'Your teammate'} has control.` : state?.failure ? 'Retry the response to continue.' : 'The assistant is responding…'}
+                !inControl ? `${controller?.name ?? 'Your teammate'} has control.` : limitReached ? 'Room request limit reached.' : state?.failure ? 'Retry the response to continue.' : 'The assistant is responding…'}
               onChange={event => setDraft(event.target.value)} onKeyDown={event => {
                 if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
                   event.preventDefault(); submit();
@@ -484,7 +511,7 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
           </form>
           <div className="composer-hint">
             {canPrompt ? 'Ctrl / ⌘ + Enter to send' : !live ? 'Sending is available when the room is live.' :
-              !inControl ? 'You can follow the transcript until control is handed to you.' : state?.failure ? 'Retry uses the last prompt.' : 'One response can run at a time.'}
+              !inControl ? 'You can follow the transcript until control is handed to you.' : limitReached ? 'Review the room limit to continue.' : state?.failure ? 'Retry uses the last prompt.' : 'One response can run at a time.'}
           </div>
         </div>
       </section>

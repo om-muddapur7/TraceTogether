@@ -38,6 +38,9 @@ For teammates on different devices, use an HTTPS deployment with Clerk enabled a
 3. The agent gets all saved room files by default. Check up to four files in the explorer to use that selection or choose **Use all files** to restore the default. If a model rejects a large workspace, select fewer files and use **Retry with selected files**. Use **Debug** to investigate an issue, or **Build** to draft a project or feature.
 4. To try the Build flow for free, select **Build** and **Demo**, then ask to start a TypeScript project. Select **Review** on `src/main.ts` to inspect the proposal, then **Apply change**. Applying an edit requires control and the expected file revision.
 5. To fill a blank file, open it and ask the agent to generate its contents. **Generate code** starts a prompt for the open file. Choose **Review** and **Apply change** to write the proposal into the same shared file. Demo supplies a starter suited to common file extensions. A configured provider can follow your specific request.
+6. The review shows a line-by-line diff. Open **History** in the editor to compare or restore one of the last 20 saved file versions. Restoring creates a new revision so the change remains reversible.
+7. Use **Export project ZIP** in the explorer to download saved files with their original folder structure. The moon or sun button in the header switches the theme for the current browser.
+8. Open **Context and limits** in the agent panel to preview which saved files will be sent and check room usage. The controller can lower the room limit and restore the plan allowance. Each accepted prompt or retry counts once.
 
 ## Configuration
 
@@ -55,13 +58,14 @@ Copy `.env.example` to `.env` and restart the server after editing it.
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Google AI Studio server key and a Gemini model ID that supports streaming generation. |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Anthropic server key and a Claude model ID that supports streaming Messages. |
 | `STRIPE_SECRET_KEY` | Stripe test or live secret key. Checkout requires Clerk mode. |
+| `STRIPE_WEBHOOK_SECRET` | Signing secret for `POST /api/stripe/webhook`. Register `checkout.session.completed` and `checkout.session.async_payment_succeeded` so a verified upgrade can activate even if the buyer closes Checkout. |
 | `STRIPE_PRO_PRICE_ID`, `STRIPE_STUDIO_PRICE_ID` | Two active one-time Stripe Price IDs in the matching Stripe environment. Checkout uses the amounts and currencies from Stripe. |
 
 ### Clerk, model providers, and Stripe
 
 - In Clerk mode, sign in with distinct Clerk accounts in the two browser profiles. Each server-issued room credential is tied to the account and browser storage. Sign in to the same account in the original profile to resume a room after signing out. Configure the browser-facing origin in your Clerk deployment. The server checks Clerk tokens for room creation, joins, and WebSocket connections. [Clerk setup](https://clerk.com/docs/react/getting-started/quickstart)
 - Configure provider keys and model IDs in the server’s `.env` and restart. The same configured models are available in guest rooms and Clerk-authenticated rooms. The browser picker lists the configured models and Demo. The chosen provider receives the room transcript, current prompt, and the saved workspace files in scope. Demo replies stay local. If a provider fails, the room shows its error category. Select another model and choose **Retry with current settings** to retry the same prompt using it. [OpenAI Responses](https://developers.openai.com/api/docs/guides/streaming-responses) · [Gemini generation](https://ai.google.dev/api/generate-content) · [Claude Messages](https://platform.claude.com/docs/en/build-with-claude/streaming)
-- **Plans** offers Free, Pro, and Studio. Free needs no checkout. Pro and Studio are paid, one-time contributions using hosted Stripe Checkout. All three tiers have the same debugging access in this prototype. Stripe determines the price and available payment methods. The app checks the returned session status on its server. Start with Stripe test keys and test Prices. [Stripe Checkout](https://docs.stripe.com/payments/checkout)
+- **Plans** offers Free, Pro, and Studio with 30, 150, and 500 AI requests per room. The room owner’s plan sets the allowance for both participants. Free needs no checkout. Pro and Studio use one-time Stripe Checkout payments. A verified payment upgrades the buyer’s account and applies to rooms they own. Test with matching Stripe test keys, one-time Prices, and a signed webhook. [Stripe Checkout fulfillment](https://docs.stripe.com/checkout/fulfillment)
 
 ## Verification
 

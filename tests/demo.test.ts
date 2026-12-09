@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { chromium, type Page } from 'playwright';
 import { WebSocket } from 'ws';
+import { strFromU8, unzipSync } from 'fflate';
 import type { Access, ServerEvent } from '../src/protocol.ts';
 
 async function freePort() {
@@ -56,7 +57,7 @@ async function connectRaw(origin: string, access: Access) {
   return { socket, events };
 }
 
-test('two isolated Chromium profiles complete the shared debugging demo', { timeout: 120_000 }, async t => {
+test('two isolated Chromium profiles complete the shared debugging demo', { timeout: 150_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'tracetogether-'));
   const dbPath = join(directory, 'rooms.sqlite');
   const port = await freePort();
@@ -122,7 +123,7 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
   const executablePath = process.env.BROWSER_EXECUTABLE || (existsSync(localChrome) ? localChrome : undefined);
   const browser = await chromium.launch({ executablePath });
   t.after(() => browser.close());
-  const profileA = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
+  const profileA = await browser.newContext({ colorScheme: 'light', permissions: ['clipboard-read', 'clipboard-write'] });
   const profileB = await browser.newContext();
   const a = await profileA.newPage();
   const b = await profileB.newPage();
@@ -458,4 +459,51 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
   await waitFor(async () => await assistants(sameProfileGuest).count() === previousReplies + 1, 'retry using a different model');
   assert.equal(await sameProfileHost.locator('[data-message="user"]').count(), stalledPromptCount);
   t.diagnostic('Both teammates saw the provider outage, and the controller retried the same prompt with a different model.');
+
+  await sameProfileHost.getByRole('button', { name: 'Switch to dark mode' }).click();
+  await sameProfileHost.reload();
+  await sameProfileHost.getByRole('button', { name: 'Switch to light mode' }).waitFor();
+  assert.equal(await sameProfileHost.locator('html').getAttribute('data-theme'), 'dark');
+  await sameProfileHost.getByRole('button', { name: 'Switch to light mode' }).click();
+  await sameProfileHost.getByRole('status').filter({ hasText: 'Live' }).waitFor();
+
+  await sameProfileHost.evaluate(() => {
+    const original = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = blob => {
+      if (blob instanceof Blob && blob.type === 'application/zip') {
+        void blob.bytes().then(bytes => { document.documentElement.dataset.zip = JSON.stringify([...bytes]); });
+      }
+      return original(blob);
+    };
+  });
+  await sameProfileHost.getByRole('button', { name: 'Export project ZIP' }).click();
+  const root = sameProfileHost.locator('html');
+  await waitFor(async () => Boolean(await root.getAttribute('data-zip')), 'the exported ZIP');
+  const archive = unzipSync(new Uint8Array(JSON.parse((await root.getAttribute('data-zip'))!)));
+  assert.match(strFromU8(archive['scripts/hello.py']), /def greet/);
+  assert.match(strFromU8(archive['src/hello.mjs']), /export const greet/);
+
+  await sameProfileHost.getByRole('button', { name: 'Open src/hello.mjs' }).click();
+  await sameProfileHost.getByRole('button', { name: 'File history', exact: true }).click();
+  const history = sameProfileHost.getByRole('dialog', { name: 'File history' });
+  const diff = history.getByRole('region', { name: 'Line by line diff' });
+  assert.match(await diff.innerText(), /export const greet/);
+  await history.getByRole('button', { name: 'Restore version' }).click();
+  await waitFor(async () => !(await sameProfileGuest.getByLabel('File editor').innerText()).includes('export const greet'),
+    'the earlier revision in both tabs');
+
+  await sameProfileHost.getByRole('button', { name: 'Context and limits' }).click();
+  const context = sameProfileHost.getByRole('dialog', { name: 'Context and limits' });
+  await context.getByText('scripts/hello.py', { exact: true }).waitFor();
+  const usage = await context.getByText(/of 30 requests used/).innerText();
+  const used = Number(usage.split(' ')[0]);
+  await context.getByLabel('Room request limit').fill(String(used));
+  await context.getByRole('button', { name: 'Save limit' }).click();
+  await context.getByText(new RegExp(`^${used} of ${used} requests used`)).waitFor();
+  const controller = await connectRaw(origin, await accessFrom(sameProfileHost));
+  t.after(() => controller.socket.terminate());
+  controller.socket.send(JSON.stringify({ type: 'prompt', text: 'This would exceed the request limit.' }));
+  await waitFor(() => controller.events.some(event => event.type === 'error' && /request limit/.test(event.message)),
+    'server enforcement of room request limit');
+  t.diagnostic('Theme choice survived refresh, the ZIP retained nested files, history restored a shared revision, and the server enforced the room limit.');
 });

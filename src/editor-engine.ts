@@ -5,23 +5,23 @@ import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
 
 const theme = EditorView.theme({
-  '&': { height: '100%', color: '#252a24', background: '#f9f8f4', fontSize: '13px' },
+  '&': { height: '100%', color: 'var(--ink)', background: 'var(--paper)', fontSize: '13px' },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '1.65', overflow: 'auto' },
-  '.cm-content': { padding: '13px 0', caretColor: '#304b32' },
+  '.cm-content': { padding: '13px 0', caretColor: 'var(--accent)' },
   '.cm-line': { padding: '0 12px' },
-  '.cm-gutters': { background: '#f9f8f4', color: '#797b70', border: 'none', minWidth: '38px' },
-  '.cm-activeLine, .cm-activeLineGutter': { background: '#eeeee5' },
-  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': { background: '#dce4d4 !important' },
-  '.cm-tooltip': { color: '#262b25', background: '#fcfbf7', borderColor: '#d0d0c2' },
+  '.cm-gutters': { background: 'var(--paper)', color: 'var(--muted)', border: 'none', minWidth: '38px' },
+  '.cm-activeLine, .cm-activeLineGutter': { background: 'var(--side)' },
+  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': { background: 'var(--selection) !important' },
+  '.cm-tooltip, .cm-panels': { color: 'var(--ink)', background: 'var(--input)', borderColor: 'var(--line)' },
 });
 const highlighting = syntaxHighlighting(HighlightStyle.define([
-  { tag: tags.comment, color: '#737968', fontStyle: 'italic' },
-  { tag: [tags.keyword, tags.modifier, tags.controlKeyword], color: '#763c65' },
-  { tag: [tags.string, tags.special(tags.string)], color: '#3a6537' },
-  { tag: [tags.number, tags.bool, tags.atom], color: '#975831' },
-  { tag: [tags.typeName, tags.className, tags.tagName], color: '#785025' },
-  { tag: [tags.propertyName, tags.attributeName, tags.function(tags.variableName)], color: '#27596a' },
+  { tag: tags.comment, color: 'var(--syntax-comment)', fontStyle: 'italic' },
+  { tag: [tags.keyword, tags.modifier, tags.controlKeyword], color: 'var(--syntax-keyword)' },
+  { tag: [tags.string, tags.special(tags.string)], color: 'var(--syntax-string)' },
+  { tag: [tags.number, tags.bool, tags.atom], color: 'var(--syntax-number)' },
+  { tag: [tags.typeName, tags.className, tags.tagName], color: 'var(--syntax-type)' },
+  { tag: [tags.propertyName, tags.attributeName, tags.function(tags.variableName)], color: 'var(--syntax-function)' },
 ]));
 
 async function language(path: string): Promise<Extension> {

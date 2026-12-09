@@ -22,8 +22,12 @@ export type RoomState = {
   partial: Message | null;
   failure: string | null;
   project: { name: string; files: ProjectFile[] };
+  usage: RoomUsage;
 };
 export type Plan = 'pro' | 'studio';
+export type Tier = 'free' | Plan;
+export const planLimits: Record<Tier, number> = { free: 30, pro: 150, studio: 500 };
+export type RoomUsage = { tier: Tier; used: number; limit: number; ceiling: number; customized: boolean };
 export type Config = {
   clerkKey: string | null;
   demoModel: boolean;
@@ -39,10 +43,14 @@ export type Action =
   | { type: 'project'; name: string }
   | { type: 'import'; files: { path: string; text: string }[] }
   | { type: 'save'; path: string; text: string; version: number }
-  | { type: 'apply'; messageId: string; index: number };
+  | { type: 'apply'; messageId: string; index: number }
+  | { type: 'history'; path: string }
+  | { type: 'restore'; path: string; version: number; currentVersion: number }
+  | { type: 'set-limit'; limit: number | null };
 export type ServerEvent =
   | { type: 'state'; state: RoomState }
   | { type: 'delta'; id: string; text: string }
+  | { type: 'history'; path: string; versions: ProjectFile[] }
   | { type: 'error'; message: string };
 export const maxPrompt = 16_000;
 export const maxFileSize = 40_000;
