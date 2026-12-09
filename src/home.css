@@ -8,7 +8,7 @@
 .home-shell [id] { scroll-margin-top: 94px; }
 .home-main, .home-footer { width: min(1180px, calc(100% - 96px)); margin-inline: auto; }
 .home-topbar.topbar { width: min(1180px, calc(100% - 70px)); margin-inline: auto; }
-.home-topbar .topbar-inner { min-height: 62px; padding-inline: 16px; }
+.home-topbar .topbar-inner { min-height: 62px; padding-inline: 25px; }
 .home-topbar .brand { font-size: 19px; gap: 10px; }
 .home-topbar .brand-mark { width: 31px; height: 31px; border-radius: 9px; }
 .home-topbar .topbar-right { gap: 10px; }
@@ -102,8 +102,8 @@
 }
 @media (max-width: 700px) {
   .home-hero { grid-template-columns: minmax(0, 1fr); padding-top: 50px; }
-  .home-topbar .topbar-inner { flex-wrap: wrap; padding-block: 11px 4px; gap: 5px; }
-  .home-nav { order: 3; width: 100%; }
+  .home-topbar .topbar-inner { flex-wrap: wrap; padding: 11px 18px 4px; gap: 5px; }
+  .home-nav { order: 3; width: 100%; justify-content: center; }
   .home-nav a { font-size: 12px; }
   .home-entry { max-width: none; }
   .room-preview { width: 100%; max-width: 550px; }
@@ -112,7 +112,7 @@
 }
 @media (max-width: 510px) {
   .home-main, .home-footer, .home-topbar.topbar { width: calc(100% - 28px); }
-  .home-topbar .topbar-inner { padding-inline: 9px; }
+  .home-topbar .topbar-inner { padding-inline: 13px; }
   .home-topbar .brand { font-size: 16px; gap: 6px; }
   .home-topbar .brand-mark { width: 26px; height: 26px; }
   .home-lead h1 { font-size: clamp(39px, 10vw, 49px); }

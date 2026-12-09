@@ -75,7 +75,7 @@ Send a prompt from the first seat, hand off control, then send a follow-up from 
 
 This preview requires `HOST=127.0.0.1`, an HTTP `APP_ORIGIN` on `localhost` or `127.0.0.1` using the same port, and no enabled Stripe checkout. Set `CHATGPT_PLAN_ENABLED=false` to disable ChatGPT plan connections. OpenAI's local authorization flow is separate from Clerk and TraceTogether's own plans. The app keeps provider tokens in server memory. Refreshing the browser preserves the connection, while restarting the server requires reconnecting each seat. Use **Disconnect** under **Connect AI** or remove app access in ChatGPT settings. Hosted and commercial integration uses OpenAI's separate partner route. [OpenAI registration and sign-in](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)
 
-The Gemini, Claude, and OpenAI API options use their configured server API accounts. Demo remains available for a local run without provider credentials.
+The Gemini, Claude, and OpenAI API options use their configured server API accounts. Gemini requests use a Google Cloud project quota and Claude requests use a Claude Console account. The provider buttons in **Connect AI** open the developer consoles for key management. Return to TraceTogether after saving the key and model in `.env` and restarting the server. Demo remains available for a local run without provider credentials.
 
 ## Verification
 

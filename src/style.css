@@ -101,8 +101,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 svg { flex: none; vertical-align: middle; }
 i { display: inline-block; }
 pre, code { font-family: var(--mono); }
-.topbar { position: sticky; top: 10px; z-index: 5; margin: 10px 12px; background: var(--glass-chrome); border: 1px solid var(--glass-line); border-radius: 16px; box-shadow: var(--glass-shadow); backdrop-filter: blur(18px); }
-.topbar-inner { min-height: 52px; padding: 0 17px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.topbar { position: sticky; top: 10px; z-index: 5; margin: 10px 12px; background: var(--glass-chrome); border: 1px solid var(--glass-line); border-radius: 999px; box-shadow: var(--glass-shadow); backdrop-filter: blur(18px); }
+.topbar-inner { min-height: 52px; padding: 0 23px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .brand { display: inline-flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 700; letter-spacing: -.04em; }
 .brand-mark { display: grid; place-items: center; width: 27px; height: 27px; background: var(--accent); border-radius: 5px; color: var(--on-accent); }
 .brand-mark svg { width: 17px; }
@@ -272,7 +272,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .ai-provider-title > .ai-ready { color: var(--positive); }
 .ai-provider-body p { margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .ai-provider-body .ai-connection-error { color: var(--danger); }
-.ai-provider-actions, .ai-provider-body > a, .ai-provider-body > button { margin-top: 8px; }
+.ai-provider-actions:not(:empty) { margin-top: 8px; }
 .plan-dialog > .ai-demo-note { display: flex; align-items: center; gap: 6px; margin: 12px 0 0; }
 .plan-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .plan { border: 1px solid var(--line); padding: 8px; display: grid; gap: 6px; }
@@ -304,8 +304,8 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
   .chat { grid-column: 1 / -1; border-top: 1px solid var(--line); border-left: 0; }
 }
 @media(max-width: 520px) {
-  .topbar { top: 6px; margin: 6px 7px; border-radius: 12px; }
-  .topbar-inner { padding: 0 9px; }
+  .topbar { top: 6px; margin: 6px 7px; }
+  .topbar-inner { padding: 0 14px; }
   .topbar .topbar-right { gap: 4px; }
   .topbar .navbar-home span, .topbar .plans-button span { display: none; }
   .room-title { padding: 6px 7px; }

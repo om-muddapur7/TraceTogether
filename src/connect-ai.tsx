@@ -5,8 +5,10 @@ import { Dialog } from './workspace-tools';
 export const chatgptUsage = 'https://chatgpt.com/settings/usage';
 
 const apiProviders = [
-  { id: 'gemini', name: 'Gemini', documentation: 'https://ai.google.dev/gemini-api/docs/api-key' },
-  { id: 'claude', name: 'Claude', documentation: 'https://platform.claude.com/docs/en/api/overview' },
+  { id: 'gemini', name: 'Gemini', setup: { url: 'https://aistudio.google.com/apikey', label: 'Open Google AI Studio',
+    description: 'Gemini API usage comes from a Google Cloud project. Google AI plan usage stays in supported Google apps.' } },
+  { id: 'claude', name: 'Claude', setup: { url: 'https://platform.claude.com/settings/keys', label: 'Open Claude Console',
+    description: 'TraceTogether uses a Claude Console API account with separate usage and billing.' } },
   { id: 'openai', name: 'OpenAI API', documentation: 'https://developers.openai.com/api/docs/quickstart' },
 ] as const;
 
@@ -23,7 +25,7 @@ export function ConnectAI({ config, close, room, entryTarget = '#create-room' }:
 }) {
   const connected = Boolean(room?.status.models.length);
   return <Dialog title="Connect AI" className="connect-ai-dialog" close={close}>
-    <p>Choose a provider for your debugging room.</p>
+    <p>Connect your ChatGPT plan or choose a developer API for this room.</p>
     <div className="ai-provider-list">
       <section className="ai-provider">
         <span className="ai-provider-icon"><Bot size={19}/></span>
@@ -50,10 +52,14 @@ export function ConnectAI({ config, close, room, entryTarget = '#create-room' }:
         return <section className="ai-provider" key={provider.id}>
           <span className="ai-provider-icon"><CodeXml size={18}/></span>
           <div className="ai-provider-body">
-            <div className="ai-provider-title"><h3>{provider.name}</h3><span className={model ? 'ai-ready' : ''}>{model ? 'Server API ready' : 'Needs server setup'}</span></div>
-            <p>{model ? model.model : 'Configure an API key and model on the TraceTogether server.'}</p>
-            {model && room ? <button className="secondary" onClick={() => room.choose(provider.id)}>Use {provider.name} <ArrowRight size={14}/></button>
-              : !model && <a className="home-text-link" href={provider.documentation} target="_blank" rel="noopener noreferrer">API setup <ArrowUpRight size={14}/></a>}
+            <div className="ai-provider-title"><h3>{provider.name}</h3><span className={model ? 'ai-ready' : ''}>{model ? 'Server API ready' : 'API setup required'}</span></div>
+            {'setup' in provider && <p>{provider.setup.description}</p>}
+            {model ? <p>{model.model}</p> : 'documentation' in provider && <p>Configure an API key and model on the TraceTogether server.</p>}
+            <div className="ai-provider-actions">
+              {'setup' in provider && <a className="secondary" href={provider.setup.url} rel="noreferrer">{provider.setup.label} <ArrowUpRight size={14}/></a>}
+              {model && room && <button className="secondary" onClick={() => room.choose(provider.id)}>Use {provider.name} <ArrowRight size={14}/></button>}
+              {!model && 'documentation' in provider && <a className="home-text-link" href={provider.documentation} target="_blank" rel="noopener noreferrer">API setup <ArrowUpRight size={14}/></a>}
+            </div>
           </div>
         </section>;
       })}

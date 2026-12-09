@@ -95,12 +95,15 @@ test('separate ChatGPT authorizations route shared prompts to the controller’s
   await nav.getByRole('link', { name: 'Plans', exact: true }).click();
   await a.waitForURL('**/#plans');
   assert.equal(await nav.evaluate(element => getComputedStyle(element).position), 'sticky');
+  assert.equal(await nav.evaluate(element => getComputedStyle(element).borderRadius), '999px');
   assert((await nav.boundingBox())!.y >= 0);
   await nav.getByRole('link', { name: 'Home', exact: true }).click();
   await nav.getByRole('button', { name: 'Connect AI' }).click();
   const homeAI = a.getByRole('dialog', { name: 'Connect AI' });
   await homeAI.getByRole('heading', { name: 'Gemini' }).waitFor();
   await homeAI.getByRole('heading', { name: 'Claude' }).waitFor();
+  assert.equal(await homeAI.getByRole('link', { name: 'Open Google AI Studio' }).getAttribute('href'), 'https://aistudio.google.com/apikey');
+  assert.equal(await homeAI.getByRole('link', { name: 'Open Claude Console' }).getAttribute('href'), 'https://platform.claude.com/settings/keys');
   await homeAI.getByRole('link', { name: 'Open a room to connect' }).click();
   await homeAI.waitFor({ state: 'detached' });
   await a.getByLabel('Display name').fill('Alex');
