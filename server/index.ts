@@ -7,11 +7,12 @@ import express, { type Request, type Response } from 'express';
 import { createClerkClient } from '@clerk/backend';
 import Stripe from 'stripe';
 import { WebSocket, WebSocketServer } from 'ws';
-import { maxPrompt, type Access, type Config, type InviteRoster, type Message, type Plan, type RoomState, type ServerEvent } from '../src/protocol.ts';
+import { maxPrompt, type Access, type ChatGPTStatus, type Config, type InviteRoster, type Message, type Plan, type RoomState, type ServerEvent } from '../src/protocol.ts';
 import { authMode, defaultProvider, host, models, origin, port, prices } from './config.ts';
 import { generate, modelFailureMessage } from './model.ts';
 import { extractEdits, projectStore, WorkspaceError, type PromptContext } from './workspace.ts';
 import { entitlementStore, verifiedPurchase } from './entitlements.ts';
+import { chatgptAccounts, ChatGPTFailure } from './chatgpt.ts';
 
 const file = resolve(process.env.DB_PATH || 'data/tracetogether.sqlite');
 mkdirSync(dirname(file), { recursive: true });
@@ -76,11 +77,20 @@ const clerk = authMode === 'clerk'
 const stripe = clerk && env.STRIPE_SECRET_KEY
   ? new Stripe(env.STRIPE_SECRET_KEY, { timeout: 15_000, maxNetworkRetries: 0 })
   : null;
+const loopback = new URL(origin);
+const chatgpt = env.CHATGPT_PLAN_ENABLED !== 'false' && !stripe && host === '127.0.0.1' &&
+  loopback.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(loopback.hostname) &&
+  Number(loopback.port || 80) === port ? chatgptAccounts(db, port, (seat, status: ChatGPTStatus) => {
+    for (const peer of peers.get(seat.room) ?? []) {
+      if (peer.member.id === seat.id) send(peer.socket, { type: 'chatgpt-status', status });
+    }
+  }) : null;
 const config: Config = {
   clerkKey: clerk ? env.CLERK_PUBLISHABLE_KEY! : null,
   demoModel: defaultProvider === 'demo',
   defaultProvider,
   models,
+  chatgptPlan: Boolean(chatgpt),
   checkout: { pro: Boolean(stripe && prices.pro), studio: Boolean(stripe && prices.studio) },
 };
 class Rejection extends Error {
@@ -159,6 +169,20 @@ function addMember(id: string, name: string, account: string | null, participant
 
 const app = express();
 app.disable('x-powered-by');
+app.get('/auth/callback', async (req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'", 'X-Content-Type-Options': 'nosniff' });
+  if (!chatgpt || req.get('host') !== new URL(`http://127.0.0.1:${port}`).host) {
+    res.status(404).type('text').send('ChatGPT plan sign-in is unavailable at this address.');
+    return;
+  }
+  const returningRoom = await chatgpt.complete(new URL(req.originalUrl, origin).searchParams);
+  if (returningRoom === null) {
+    res.status(400).type('text').send('This ChatGPT sign-in link is invalid or was already used. Return to TraceTogether and start again.');
+    return;
+  }
+  res.redirect(303, new URL(`/room/${encodeURIComponent(returningRoom)}`, origin).href);
+});
 async function fulfillCheckout(sessionId: string, expectedAccount?: string) {
   const session = await stripe!.checkout.sessions.retrieve(sessionId, { expand: ['line_items'] });
   if (expectedAccount && session.client_reference_id !== expectedAccount) throw new Rejection(404, 'Checkout session unavailable.');
@@ -280,9 +304,9 @@ server.on('upgrade', (req: IncomingMessage, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws));
 });
 
-async function runGeneration(id: string, promptId: string, partial: Message, context: PromptContext) {
+async function runGeneration(id: string, promptId: string, partial: Message, context: PromptContext, chatgptAccess?: () => Promise<string>) {
   try {
-    for await (const text of generate(messages(id), context)) {
+    for await (const text of generate(messages(id), context, chatgptAccess)) {
       partial.text += text;
       if (partial.text.length > 160_000) throw new Error('Response exceeds room limit.');
       broadcast(id, { type: 'delta', id: partial.id, text });
@@ -307,6 +331,12 @@ async function runGeneration(id: string, promptId: string, partial: Message, con
 function handleAction(member: Member, action: Record<string, unknown>, socket: WebSocket) {
   const id = member.room;
   const current = room(id)!;
+  if (action.type === 'chatgpt-connect' || action.type === 'chatgpt-disconnect') {
+    if (!chatgpt) throw new Rejection(403, 'ChatGPT plan sign-in is unavailable on this server.');
+    if (action.type === 'chatgpt-connect') send(socket, { type: 'chatgpt-link', url: chatgpt.start(member) });
+    else void chatgpt.disconnect(member);
+    return;
+  }
   if (action.type === 'history') {
     const versions = projects.history(id, action.path);
     send(socket, { type: 'history', path: versions[0].path, versions });
@@ -357,12 +387,24 @@ function handleAction(member: Member, action: Record<string, unknown>, socket: W
   }
   const previous = action.type === 'retry' ? messages(id).at(-1) : undefined;
   const previousContext = previous ? projects.readContext(previous.id) : undefined;
+  if (previousContext?.agent.provider === 'chatgpt' && action.agent === undefined && previousContext.agent.planParticipantId !== member.id) {
+    throw new WorkspaceError('Choose a model and retry with your current settings after the handoff.');
+  }
+  const seatModels = [...models, ...(chatgpt?.status(member).models ?? []).map(item => ({
+    id: 'chatgpt' as const, name: item.name, model: item.id, available: true,
+  }))];
   const context = previous && action.agent === undefined ? previousContext ?? defaultContext()
-    : projects.context(id, action.agent, defaultContext().agent, models, previous?.text ?? prompt, previousContext?.target?.path);
+    : projects.context(id, action.agent, defaultContext().agent, seatModels, previous?.text ?? prompt, previousContext?.target?.path);
   const provider = context.agent.provider;
-  const configured = models.find(item => item.id === provider && item.available);
+  const configured = seatModels.find(item => item.id === provider && item.available &&
+    (provider !== 'chatgpt' || item.model === context.agent.modelId));
   if (!configured || (context.model && context.model !== configured.model)) {
     throw new WorkspaceError('The original model is unavailable. Choose a model and retry with the current settings.');
+  }
+  const chatgptAccess = provider === 'chatgpt' ? chatgpt?.inference(member, configured.model) : undefined;
+  if (provider === 'chatgpt') {
+    if (!chatgptAccess) throw new WorkspaceError('Connect your ChatGPT account and choose one of its models.');
+    context.agent.planParticipantId = member.id;
   }
   context.model = provider === 'demo' ? undefined : configured.model;
   const promptId = previous?.id ?? randomUUID();
@@ -379,7 +421,7 @@ function handleAction(member: Member, action: Record<string, unknown>, socket: W
   const partial: Message = { id: randomUUID(), role: 'assistant', author: null, text: '', agent: context.agent };
   active.set(id, partial);
   sync(id);
-  void runGeneration(id, promptId, partial, context);
+  void runGeneration(id, promptId, partial, context, chatgptAccess);
 }
 
 const alive = new WeakSet<WebSocket>();
@@ -423,8 +465,9 @@ wss.on('connection', (socket) => {
       group.add(peer);
       peers.set(member.room, group);
       sync(member.room);
+      if (chatgpt) send(socket, { type: 'chatgpt-status', status: chatgpt.status(member) });
     } catch (error) {
-      const message = error instanceof Rejection || error instanceof WorkspaceError ? error.message
+      const message = error instanceof Rejection || error instanceof WorkspaceError || error instanceof ChatGPTFailure ? error.message
         : error instanceof SyntaxError ? 'Invalid message.' : 'The room could not process that action.';
       send(socket, { type: 'error', message });
       if (!peer) socket.close(4401);

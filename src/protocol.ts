@@ -8,11 +8,16 @@ export type Message = {
   agent?: Agent;
   edits?: ProposedEdit[];
 };
-export type Provider = 'demo' | 'openai' | 'gemini' | 'claude';
-export type LiveProvider = Exclude<Provider, 'demo'>;
+export type Provider = 'demo' | 'openai' | 'gemini' | 'claude' | 'chatgpt';
+export type LiveProvider = Exclude<Provider, 'demo' | 'chatgpt'>;
 // An empty selection uses every saved file in the workspace.
-export type Agent = { mode: 'debug' | 'build'; provider: Provider; files: string[]; activeFile?: string };
+export type Agent = {
+  mode: 'debug' | 'build'; provider: Provider; files: string[]; activeFile?: string;
+  modelId?: string; planParticipantId?: string;
+};
 export type Model = { id: Provider; name: string; model: string; available: boolean };
+export type ChatGPTModel = { id: string; name: string };
+export type ChatGPTStatus = { models: ChatGPTModel[]; error?: string };
 export type ProjectFile = { path: string; text: string; version: number };
 export type ProposedEdit = { path: string; text: string; version: number | null };
 export type RoomState = {
@@ -33,6 +38,7 @@ export type Config = {
   demoModel: boolean;
   defaultProvider: Provider;
   models: Model[];
+  chatgptPlan: boolean;
   checkout: Record<Plan, boolean>;
 };
 export type Access = { room: string; participantId: string; credential: string };
@@ -40,6 +46,7 @@ export type Action =
   | { type: 'prompt'; text: string; agent?: Agent }
   | { type: 'handoff' }
   | { type: 'retry'; agent?: Agent }
+  | { type: 'chatgpt-connect' | 'chatgpt-disconnect' }
   | { type: 'project'; name: string }
   | { type: 'import'; files: { path: string; text: string }[] }
   | { type: 'save'; path: string; text: string; version: number }
@@ -51,6 +58,8 @@ export type ServerEvent =
   | { type: 'state'; state: RoomState }
   | { type: 'delta'; id: string; text: string }
   | { type: 'history'; path: string; versions: ProjectFile[] }
+  | { type: 'chatgpt-status'; status: ChatGPTStatus }
+  | { type: 'chatgpt-link'; url: string }
   | { type: 'error'; message: string };
 export const maxPrompt = 16_000;
 export const maxFileSize = 40_000;

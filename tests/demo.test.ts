@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer as createProviderServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
-import { chromium, type Page } from 'playwright';
+import { chromium, type BrowserContext, type Page } from 'playwright';
 import { WebSocket } from 'ws';
 import { strFromU8, unzipSync } from 'fflate';
 import type { Access, ServerEvent } from '../src/protocol.ts';
@@ -56,6 +56,151 @@ async function connectRaw(origin: string, access: Access) {
   await waitFor(() => events.some(event => event.type === 'state'), 'a raw socket snapshot');
   return { socket, events };
 }
+
+test('separate ChatGPT authorizations route shared prompts to the controller’s plan', { timeout: 85_000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'tracetogether-chatgpt-'));
+  const providerLog = join(directory, 'requests.jsonl');
+  await writeFile(providerLog, '');
+  const port = await freePort();
+  const origin = `http://localhost:${port}`;
+  const child = spawn(process.execPath, ['--import', './tests/mock-chatgpt.ts', 'server/index.ts'], {
+    env: { ...process.env, AUTH_MODE: 'demo', MODEL_MODE: 'demo', HOST: '127.0.0.1', APP_ORIGIN: origin,
+      PORT: String(port), DB_PATH: join(directory, 'rooms.sqlite'), TEST_CHATGPT_LOG: providerLog,
+      CHATGPT_PLAN_ENABLED: 'true', DEMO_CHUNK_MS: '1', OPENAI_API_KEY: '', GEMINI_API_KEY: '', ANTHROPIC_API_KEY: '' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let logs = '';
+  child.stderr?.on('data', chunk => { logs += chunk.toString(); });
+  t.after(async () => { await stop(child); await rm(directory, { force: true, recursive: true }); });
+  await waitFor(async () => {
+    assert(child.exitCode === null, logs);
+    return fetch(origin + '/api/config').then(response => response.ok, () => false);
+  }, 'local ChatGPT preview startup');
+  const localChrome = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+  const browser = await chromium.launch({ executablePath: process.env.BROWSER_EXECUTABLE || (existsSync(localChrome) ? localChrome : undefined) });
+  t.after(() => browser.close());
+  const profileA = await browser.newContext();
+  const profileB = await browser.newContext();
+  const a = await profileA.newPage();
+  const b = await profileB.newPage();
+  const framesA = observe(a);
+  const framesB = observe(b);
+  const prompt = (page: Page) => page.getByRole('textbox', { name: 'Debugging prompt' });
+  const model = (page: Page) => page.getByLabel('Model', { exact: true });
+  const responses = (page: Page) => page.locator('[data-message="assistant"]:not([data-streaming])');
+  const records = async () => (await readFile(providerLog, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+
+  await a.goto(origin);
+  const nav = a.getByRole('banner');
+  await nav.getByRole('link', { name: 'Plans', exact: true }).click();
+  await a.waitForURL('**/#plans');
+  assert.equal(await nav.evaluate(element => getComputedStyle(element).position), 'sticky');
+  assert((await nav.boundingBox())!.y >= 0);
+  await nav.getByRole('link', { name: 'Home', exact: true }).click();
+  await nav.getByRole('button', { name: 'Connect AI' }).click();
+  const homeAI = a.getByRole('dialog', { name: 'Connect AI' });
+  await homeAI.getByRole('heading', { name: 'Gemini' }).waitFor();
+  await homeAI.getByRole('heading', { name: 'Claude' }).waitFor();
+  await homeAI.getByRole('link', { name: 'Open a room to connect' }).click();
+  await homeAI.waitFor({ state: 'detached' });
+  await a.getByLabel('Display name').fill('Alex');
+  await a.getByRole('button', { name: 'Create room' }).click();
+  await a.waitForURL('**/room/*');
+  await b.goto(a.url().replace('/room/', '/invite/'));
+  await b.getByLabel('Display name').fill('Blair');
+  await b.getByRole('button', { name: 'Join room' }).click();
+  await b.waitForURL('**/room/*');
+
+  async function connect(page: Page, profile: BrowserContext, account: string, client: string) {
+    const providerUrl = 'https://auth.openai.com/api/accounts/authorize?*';
+    const roomUrl = page.url();
+    let callback = '';
+    await profile.route(providerUrl, async route => {
+      const authorization = new URL(route.request().url()).searchParams;
+      const target = new URL(authorization.get('redirect_uri')!);
+      assert.equal(target.href, `http://127.0.0.1:${port}/auth/callback`);
+      assert.equal(authorization.get('agent_name_hint'), 'TraceTogether');
+      assert.equal(authorization.get('client_id'), 'dynamic_agent_client');
+      assert.equal(authorization.get('code_challenge_method'), 'S256');
+      assert.match(authorization.get('ext_agent_host_id') ?? '', /^urn:uuid:/);
+      assert.match(authorization.get('scope') ?? '', /chatgpt.tokens.use.direct/);
+      const code = Buffer.from(JSON.stringify({ account, nonce: authorization.get('nonce'),
+        challenge: authorization.get('code_challenge') })).toString('base64url');
+      target.search = new URLSearchParams({ state: authorization.get('state')!, code, client_id: client,
+        return_to: 'https://example.invalid' }).toString();
+      callback = target.href;
+      await route.fulfill({ status: 302, headers: { Location: callback } });
+    });
+    await page.getByRole('button', { name: 'Connect AI' }).click();
+    const response = page.waitForResponse(reply => Boolean(callback) && reply.url() === callback);
+    const returned = page.waitForEvent('framenavigated', { predicate: frame => frame === page.mainFrame() && frame.url() === roomUrl });
+    await page.getByRole('button', { name: 'Continue with ChatGPT' }).click();
+    const redirect = await response;
+    assert.equal(redirect.status(), 303);
+    assert.equal(redirect.headers().location, roomUrl);
+    await returned;
+    await page.getByRole('heading', { name: 'Debugging room' }).waitFor();
+    assert.equal(profile.pages().length, 1, 'authorization returns in the original tab');
+    assert.equal((await fetch(callback)).status, 400, 'OAuth state can only be used once');
+    await profile.unroute(providerUrl);
+  }
+
+  await prompt(a).fill('Explain this stack trace.');
+  await connect(a, profileA, 'A', 'oaiapp_A');
+  await a.getByRole('button', { name: 'Got it' }).click();
+  assert.equal(await prompt(a).inputValue(), 'Explain this stack trace.');
+  await a.getByText('Your ChatGPT plan is connected').waitFor();
+  assert.equal(await b.getByText('Your ChatGPT plan is connected').count(), 0);
+  await connect(b, profileB, 'denied', 'oaiapp_denied');
+  await b.getByRole('alert').filter({ hasText: 'ChatGPT plan usage was not authorized' }).waitFor();
+  await connect(b, profileB, 'A', 'oaiapp_duplicate');
+  await b.getByRole('alert').filter({ hasText: 'already connected to the other seat' }).waitFor();
+  await connect(b, profileB, 'B', 'oaiapp_B');
+  await b.getByRole('button', { name: 'Got it' }).click();
+  await b.getByText('Your ChatGPT plan is connected').waitFor();
+  assert.deepEqual(await model(a).locator('optgroup option').evaluateAll(options => options.map(item => (item as HTMLOptionElement).value)), ['chatgpt:gpt-A']);
+  assert.deepEqual(await model(b).locator('optgroup option').evaluateAll(options => options.map(item => (item as HTMLOptionElement).value)), ['chatgpt:gpt-B']);
+
+  const accessB = await b.evaluate(() => JSON.parse(sessionStorage.getItem(`tracetogether:seat:demo:${location.pathname.split('/').at(-1)}`)!) as Access);
+  const raw = await connectRaw(origin, accessB);
+  try {
+    raw.socket.send(JSON.stringify({ type: 'prompt', text: 'Rejected', agent: { provider: 'chatgpt', modelId: 'gpt-B', mode: 'debug', files: [] } }));
+    await waitFor(() => raw.events.some(event => event.type === 'error' && event.message.includes('current controller')), 'unauthorized prompt rejection');
+  } finally { raw.socket.close(); }
+  assert.equal((await records()).filter(record => record.type === 'prompt').length, 0);
+
+  await model(a).selectOption('chatgpt:gpt-A');
+  await prompt(a).fill('Explain this stack trace.');
+  await a.getByRole('button', { name: 'Send prompt' }).click();
+  await b.locator('[data-streaming=true]').getByText('Shared answer from A.').waitFor();
+  const reconnectOffset = framesB.length;
+  await b.reload();
+  await waitFor(() => framesB.slice(reconnectOffset).some(event => event.type === 'state' && event.state.partial?.text.includes('Shared answer from A.')), 'reconnected partial snapshot');
+  await responses(b).getByText('Alex’s plan').waitFor();
+  await a.getByRole('button', { name: 'Hand off control' }).click();
+  await model(b).selectOption('chatgpt:gpt-B');
+  await prompt(b).fill('Can you explain the earlier answer?');
+  await b.getByRole('button', { name: 'Send prompt' }).click();
+  await responses(a).getByText('Blair’s plan').waitFor();
+  await responses(b).getByText('Blair’s plan').waitFor();
+  const prompts = (await records()).filter(record => record.type === 'prompt');
+  assert.deepEqual(prompts.map(record => record.account), ['A', 'B']);
+  assert.equal(prompts[1].input.find((entry: { role: string }) => entry.role === 'assistant')?.content, 'Shared answer from A.');
+  assert(!(JSON.stringify([framesA, framesB]).includes('rotated-A') || JSON.stringify([framesA, framesB]).includes('access-B')));
+  await prompt(b).fill('Exercise plan limit.');
+  await b.getByRole('button', { name: 'Send prompt' }).click();
+  for (const page of [a, b]) await page.getByRole('alert').filter({ hasText: 'reached its app usage limit' }).waitFor();
+  assert.equal(await responses(b).count(), 2, 'a partial reply that fails is not persisted or replaced automatically');
+  await model(b).selectOption('demo');
+  await b.getByRole('button', { name: 'Retry with current settings' }).click();
+  await waitFor(async () => await responses(a).count() === 3, 'shared demo retry');
+  assert.equal((await records()).filter(record => record.type === 'prompt').length, 3, 'retry with Demo makes no ChatGPT request');
+  await a.getByRole('button', { name: 'Connect AI' }).click();
+  await a.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await a.getByRole('button', { name: 'Continue with ChatGPT' }).waitFor();
+  await waitFor(async () => (await records()).some(record => record.type === 'revoke' && record.token === 'rotated-A'), 'revocation of rotated refresh token');
+  await b.getByText('Your ChatGPT plan is connected').waitFor();
+});
 
 test('two isolated Chromium profiles complete the shared debugging demo', { timeout: 150_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'tracetogether-'));
@@ -452,6 +597,7 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
   await prompt(sameProfileHost).fill('Check provider outage.');
   await sameProfileHost.getByRole('button', { name: 'Send prompt' }).click();
   await sameProfileGuest.getByRole('alert').filter({ hasText: 'temporarily unavailable (HTTP 503)' }).waitFor();
+  await sameProfileHost.getByRole('alert').filter({ hasText: 'temporarily unavailable (HTTP 503)' }).waitFor();
   const stalledPromptCount = await sameProfileHost.locator('[data-message="user"]').count();
   const previousReplies = await assistants(sameProfileGuest).count();
   await sameProfileHost.getByLabel('Model', { exact: true }).selectOption('demo');

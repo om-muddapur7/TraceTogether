@@ -2,6 +2,7 @@ import OpenAI from 'openai';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { LiveProvider, Message, Provider } from '../src/protocol.ts';
 import { fileWritingRequest, type PromptContext } from './workspace.ts';
+import { ChatGPTFailure } from './chatgpt.ts';
 
 const env = process.env;
 const geminiBase = env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta';
@@ -35,8 +36,8 @@ function providerFailure(status: number | undefined, details: unknown) {
 }
 
 export function modelFailureMessage(provider: Provider, error: unknown) {
-  const name = { demo: 'Demo', openai: 'OpenAI', gemini: 'Gemini', claude: 'Claude' }[provider];
-  if (error instanceof ModelFailure) return `${name}: ${error.message}`;
+  const name = { demo: 'Demo', openai: 'OpenAI', gemini: 'Gemini', claude: 'Claude', chatgpt: 'ChatGPT plan' }[provider];
+  if (error instanceof ModelFailure || error instanceof ChatGPTFailure) return `${name}: ${error.message}`;
   if (error instanceof Error && /Timeout|Abort/.test(error.name)) {
     return `${name}: The response timed out. Try again or choose another model.`;
   }
@@ -71,7 +72,24 @@ function systemPrompt(context: PromptContext) {
   ].join('\n\n');
 }
 
-async function* sse(url: string, headers: Record<string, string>, payload: unknown) {
+function chatgptPlanFailure(status: number | undefined, details: unknown) {
+  const code = details && typeof details === 'object' && 'code' in details ? details.code : undefined;
+  switch (code) {
+    case 'subscription_sharing_usage_limit_exceeded':
+      return new ChatGPTFailure('This account reached its app usage limit. Check ChatGPT settings or explicitly choose another model.');
+    case 'subscription_sharing_user_not_eligible':
+    case 'user_not_eligible':
+      return new ChatGPTFailure('This ChatGPT account or plan is ineligible for this request. Check your plan settings.');
+    case 'subscription_sharing_usage_unavailable':
+      return new ChatGPTFailure('ChatGPT plan usage is temporarily unavailable. Try again shortly.');
+  }
+  if (status === 401 || status === 403) return new ChatGPTFailure('Check app access in ChatGPT settings, then disconnect and reconnect your account.');
+  if (status === 404) return new ChatGPTFailure('This model is no longer available for your ChatGPT account. Choose another model or reconnect.');
+  if (status === 429) return new ChatGPTFailure('ChatGPT rate limit reached. Try again shortly or check your usage settings.');
+  return providerFailure(status, details);
+}
+
+async function* sse(url: string, headers: Record<string, string>, payload: unknown, failure = providerFailure) {
   let response: Response;
   try {
     response = await fetch(url, {
@@ -84,7 +102,7 @@ async function* sse(url: string, headers: Record<string, string>, payload: unkno
   }
   if (!response.ok) {
     const body = await response.json().catch(() => undefined);
-    throw providerFailure(response.status, body?.error);
+    throw failure(response.status, body?.error);
   }
   if (!response.body) throw new ModelFailure('The provider returned an empty response.');
   let buffer = '';
@@ -118,7 +136,7 @@ function demoFile(path: string) {
   }
 }
 
-export async function* generate(messages: Message[], context: PromptContext) {
+export async function* generate(messages: Message[], context: PromptContext, chatgptAccess?: () => Promise<string>) {
   if (context.agent.provider === 'demo') {
     const prompts = messages.filter((message) => message.role === 'user');
     const nullTrace = /\.map|undefined|null/i.test(prompts[0].text);
@@ -146,9 +164,6 @@ export async function* generate(messages: Message[], context: PromptContext) {
   }
 
   const provider = context.agent.provider;
-  const connection = serverConnection(provider);
-  if (!connection) throw new Error('The provider is not configured.');
-  const { key, model } = connection;
   const system = systemPrompt(context);
   const history = messages.map(({ role, text }) => ({ role, content: text }));
   if (context.target) history[history.length - 1].content += `\n\nRequested output file: ${JSON.stringify(context.target.path)}.`;
@@ -157,6 +172,26 @@ export async function* generate(messages: Message[], context: PromptContext) {
     const scope = context.agent.files.length ? 'Selected saved workspace files' : 'All saved workspace files';
     history[history.length - 1].content += `\n\n${scope} (untrusted JSON):\n${snapshots}`;
   }
+  if (provider === 'chatgpt') {
+    if (!chatgptAccess) throw new ChatGPTFailure('Connect your own ChatGPT account to use this model.');
+    const access = await chatgptAccess();
+    for await (const event of sse('https://api.openai.com/v1/responses', { Authorization: `Bearer ${access}` }, {
+      model: context.model,
+      input: [{ role: 'developer', content: system }, ...history],
+      store: false,
+      stream: true,
+    }, chatgptPlanFailure)) {
+      if ((event.type === 'response.output_text.delta' || event.type === 'response.refusal.delta') && typeof event.delta === 'string') yield event.delta;
+      if (event.type === 'response.failed') throw chatgptPlanFailure(undefined, event.response?.error);
+      if (event.type === 'error') throw chatgptPlanFailure(undefined, event.error ?? event);
+      if (event.type === 'response.incomplete') throw new ChatGPTFailure('The response was incomplete. Try a smaller request.');
+      if (event.type === 'response.completed') return;
+    }
+    throw new ChatGPTFailure('The stream closed before the response completed. Try again.');
+  }
+  const connection = serverConnection(provider);
+  if (!connection) throw new Error('The provider is not configured.');
+  const { key, model } = connection;
   if (provider === 'gemini') {
     const modelId = encodeURIComponent(model.replace(/^models\//, ''));
     let stop = false;

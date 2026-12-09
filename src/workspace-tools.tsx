@@ -3,10 +3,12 @@ import { diffLines } from 'diff';
 import { X } from 'lucide-react';
 import type { Action, ProjectFile, RoomUsage } from './protocol';
 
-export function Dialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+export function Dialog({ title, close, children, className = 'workspace-dialog' }: {
+  title: string; close: () => void; children: ReactNode; className?: string;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
-  return <dialog ref={dialog} className="plan-dialog workspace-dialog" aria-label={title}
+  return <dialog ref={dialog} className={`plan-dialog ${className}`} aria-label={title}
     onCancel={event => { event.preventDefault(); close(); }}>
     <div className="dialog-title"><h2>{title}</h2>
       <button className="icon-button" aria-label={`Close ${title.toLowerCase()}`} onClick={close}><X size={19}/></button></div>

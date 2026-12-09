@@ -148,8 +148,11 @@ export function projectStore(db: DatabaseSync, transaction: <T>(work: () => T) =
     },
     context(room: string, input: unknown, fallback: Agent, models: Model[], prompt: string, previousTarget?: string): PromptContext {
       if (input !== undefined && (!input || typeof input !== 'object')) throw new WorkspaceError('Choose an agent and model.');
-      const { provider, mode, files: paths, activeFile } = (input ?? fallback) as Agent;
+      const { provider, mode, files: paths, activeFile, modelId } = (input ?? fallback) as Agent;
       if (!models.some(item => item.id === provider && item.available)) throw new WorkspaceError('That model is unavailable.');
+      if (provider === 'chatgpt' && !models.some(item => item.id === provider && item.model === modelId && item.available)) {
+        throw new WorkspaceError('Choose an available model from your ChatGPT plan.');
+      }
       if ((mode !== 'debug' && mode !== 'build') || !Array.isArray(paths) || paths.length > maxContextFiles ||
           paths.some(path => typeof path !== 'string') || new Set(paths).size !== paths.length) {
         throw new WorkspaceError('Choose a valid agent and up to four workspace files.');
@@ -158,7 +161,8 @@ export function projectStore(db: DatabaseSync, transaction: <T>(work: () => T) =
       if (initialFiles.some(file => !file)) throw new WorkspaceError('One of the attached files is unavailable.');
       const files = initialFiles as ProjectFile[];
       const context: PromptContext = {
-        agent: { provider, mode, files: paths.length ? files.map(file => file.path) : [] },
+        agent: { provider, mode, files: paths.length ? files.map(file => file.path) : [],
+          ...(provider === 'chatgpt' ? { modelId } : {}) },
         files,
       };
       const writing = fileWritingRequest(prompt);

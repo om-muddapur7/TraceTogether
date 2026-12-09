@@ -67,6 +67,16 @@ Copy `.env.example` to `.env` and restart the server after editing it.
 - Configure provider keys and model IDs in the server’s `.env` and restart. The same configured models are available in guest rooms and Clerk-authenticated rooms. The browser picker lists the configured models and Demo. The chosen provider receives the room transcript, current prompt, and the saved workspace files in scope. Demo replies stay local. If a provider fails, the room shows its error category. Select another model and choose **Retry with current settings** to retry the same prompt using it. [OpenAI Responses](https://developers.openai.com/api/docs/guides/streaming-responses) · [Gemini generation](https://ai.google.dev/api/generate-content) · [Claude Messages](https://platform.claude.com/docs/en/build-with-claude/streaming)
 - **Plans** offers Free, Pro, and Studio with 30, 150, and 500 AI requests per room. The room owner’s plan sets the allowance for both participants. Free needs no checkout. Pro and Studio use one-time Stripe Checkout payments. A verified payment upgrades the buyer’s account and applies to rooms they own. Test with matching Stripe test keys, one-time Prices, and a signed webhook. [Stripe Checkout fulfillment](https://docs.stripe.com/checkout/fulfillment)
 
+## Use your ChatGPT plan in a local room
+
+Run `npm run dev` and open the same room in two separate browser profiles on this computer. In each profile, choose **Connect AI** in the navbar, then **Continue with ChatGPT**. Sign in to a different eligible ChatGPT account in each profile and approve plan usage with OpenAI. The same browser tab returns to its room and offers the account's models under **Your ChatGPT plan**. No OpenAI API key is required for that choice. The Connect AI panel also shows whether Gemini, Claude, and OpenAI API are configured on the server.
+
+Send a prompt from the first seat, hand off control, then send a follow-up from the second seat. Each response identifies the seat whose plan was used. The selected model receives the shared chat and the saved workspace files in scope. Each account keeps its own usage limits and can adjust them in [ChatGPT usage settings](https://chatgpt.com/settings/usage). The room's request limit still applies. No provider is selected automatically after a plan error.
+
+This preview requires `HOST=127.0.0.1`, an HTTP `APP_ORIGIN` on `localhost` or `127.0.0.1` using the same port, and no enabled Stripe checkout. Set `CHATGPT_PLAN_ENABLED=false` to disable ChatGPT plan connections. OpenAI's local authorization flow is separate from Clerk and TraceTogether's own plans. The app keeps provider tokens in server memory. Refreshing the browser preserves the connection, while restarting the server requires reconnecting each seat. Use **Disconnect** under **Connect AI** or remove app access in ChatGPT settings. Hosted and commercial integration uses OpenAI's separate partner route. [OpenAI registration and sign-in](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)
+
+The Gemini, Claude, and OpenAI API options use their configured server API accounts. Demo remains available for a local run without provider credentials.
+
 ## Verification
 
 ```sh
@@ -77,7 +87,7 @@ npm test
 
 The test uses two isolated Chromium contexts and a temporary SQLite file. It can also use an installed Chromium browser selected by `BROWSER_EXECUTABLE`. Chrome installed at the standard Windows path is detected automatically.
 
-The browser suite checks room creation, shared streaming, reconnection, handoff, and retry after interruption. It also checks importing, editing and saving shared files, attached context, proposal review and application, and persistence after refresh. A separate suite exercises the OpenAI, Gemini, and Claude adapters against local mock HTTP streams. Neither suite requires provider credentials.
+The browser suite checks room creation, shared streaming, reconnection, handoff, and retry after interruption. It also checks importing, editing and saving shared files, attached context, proposal review and application, and persistence after refresh. A separate two-profile test uses mock ChatGPT sign-in and streaming endpoints to check consent, credential isolation, model selection, token refresh and revocation, and plan-limit errors. The OpenAI, Gemini, and Claude API adapters also run against mock HTTP streams. These tests require no provider credentials.
 
 ## Runtime
 
