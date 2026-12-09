@@ -56,7 +56,7 @@ async function connectRaw(origin: string, access: Access) {
   return { socket, events };
 }
 
-test('two isolated Chromium profiles complete the shared debugging demo', { timeout: 90_000 }, async t => {
+test('two isolated Chromium profiles complete the shared debugging demo', { timeout: 120_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'tracetogether-'));
   const dbPath = join(directory, 'rooms.sqlite');
   const port = await freePort();
@@ -77,8 +77,15 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
         res.writeHead(400, { 'content-type': 'application/json' }).end('{"error":{"message":"Mock context limit"}}');
         return;
       }
+      if (input.startsWith('Check provider outage.')) {
+        res.writeHead(503, { 'content-type': 'application/json' }).end('{"error":{"message":"Mock provider outage"}}');
+        return;
+      }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.write('event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Server-configured model response."}\n\n');
+      const delta = input.startsWith('Generate a file with a greet function.')
+        ? 'Here is the function.\n\n```js\nexport const greet = () => "hello";\n```'
+        : 'Server-configured model response.';
+      res.write(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', delta })}\n\n`);
       res.end('event: response.completed\ndata: {"type":"response.completed"}\n\n');
       return;
     }
@@ -371,7 +378,7 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
 
   await prompt(b).fill('Reject broad test context.');
   await b.getByRole('button', { name: 'Send prompt' }).click();
-  await b.getByRole('alert').filter({ hasText: 'response failed' }).waitFor();
+  await b.getByRole('alert').filter({ hasText: 'The model input is too large' }).waitFor();
   const promptCount = await b.locator('[data-message="user"]').count();
   const responseCount = await assistants(a).count();
   await b.getByRole('checkbox', { name: 'Attach scratch.ts' }).check();
@@ -409,4 +416,46 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
   await sameProfileHost.getByText('Morgan (you)', { exact: true }).waitFor();
   assert(await sameProfileHost.getByRole('button', { name: 'Hand off control' }).isEnabled());
   t.diagnostic('A copied invite opens a new guest seat in the same browser profile, and each tab keeps its seat after refresh.');
+
+  async function newFile(page: Page, path: string) {
+    await page.getByRole('complementary', { name: 'Project files' }).getByRole('button', { name: 'New file' }).click();
+    await page.getByLabel('File path').fill(path);
+    await page.getByRole('button', { name: 'Create', exact: true }).click();
+    await page.getByRole('button', { name: 'Generate code for this file' }).waitFor();
+  }
+  await newFile(sameProfileHost, 'scripts/hello.py');
+  await prompt(sameProfileHost).fill('Generate a file with a greet function.');
+  await sameProfileHost.getByRole('button', { name: 'Send prompt' }).click();
+  await sameProfileHost.getByRole('button', { name: /scripts\/hello\.py.*Review/ }).click();
+  await sameProfileHost.getByRole('button', { name: 'Apply change' }).click();
+  await sameProfileGuest.getByRole('button', { name: 'Open scripts/hello.py' }).click();
+  await waitFor(async () => (await sameProfileGuest.getByLabel('File editor').innerText()).includes('def greet(name: str)'),
+    'the generated Python starter in both tabs');
+  assert.equal(await sameProfileHost.getByRole('button', { name: 'Open src/main.ts' }).count(), 0);
+
+  await newFile(sameProfileHost, 'src/hello.mjs');
+  await sameProfileHost.getByRole('button', { name: 'Generate code for this file' }).click();
+  assert.match(await prompt(sameProfileHost).inputValue(), /src\/hello\.mjs/);
+  await sameProfileHost.getByLabel('Model', { exact: true }).selectOption('openai');
+  await prompt(sameProfileHost).fill('Generate a file with a greet function.');
+  await sameProfileHost.getByRole('button', { name: 'Send prompt' }).click();
+  await sameProfileHost.getByRole('button', { name: /src\/hello\.mjs.*Review/ }).click();
+  assert.match(providerPrompts.at(-1)!, /Requested output file: "src\/hello\.mjs"/);
+  await sameProfileHost.getByRole('button', { name: 'Apply change' }).click();
+  await sameProfileGuest.getByRole('button', { name: 'Open src/hello.mjs' }).click();
+  await waitFor(async () => (await sameProfileGuest.getByLabel('File editor').innerText()).includes('export const greet'),
+    'the generated file applied in both tabs');
+  t.diagnostic('Generating into a newly created blank file works in Demo and with a mock provider that replies with an ordinary code block.');
+
+  await sameProfileHost.getByLabel('Mode', { exact: true }).selectOption('debug');
+  await prompt(sameProfileHost).fill('Check provider outage.');
+  await sameProfileHost.getByRole('button', { name: 'Send prompt' }).click();
+  await sameProfileGuest.getByRole('alert').filter({ hasText: 'temporarily unavailable (HTTP 503)' }).waitFor();
+  const stalledPromptCount = await sameProfileHost.locator('[data-message="user"]').count();
+  const previousReplies = await assistants(sameProfileGuest).count();
+  await sameProfileHost.getByLabel('Model', { exact: true }).selectOption('demo');
+  await sameProfileHost.getByRole('button', { name: 'Retry with current settings' }).click();
+  await waitFor(async () => await assistants(sameProfileGuest).count() === previousReplies + 1, 'retry using a different model');
+  assert.equal(await sameProfileHost.locator('[data-message="user"]').count(), stalledPromptCount);
+  t.diagnostic('Both teammates saw the provider outage, and the controller retried the same prompt with a different model.');
 });

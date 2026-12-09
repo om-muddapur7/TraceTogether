@@ -331,7 +331,7 @@ function ChatMessage({ message, state, streaming, onReview }: {
         {streaming && <span className="stream-label"><i/> Responding</span>}
       </div>
       <div className="message-text">
-        {assistant ? <TextContent text={streaming ? message.text.replace(/^\x60{4}file [\s\S]*$/m, 'Preparing file changes…') : message.text}/> : message.text}
+        {assistant ? <TextContent text={streaming ? message.text.replace(/^(?:\x60{3,}file |<<<FILE )[\s\S]*$/m, 'Preparing file changes…') : message.text}/> : message.text}
         {streaming && <span className="cursor"/>}
       </div>
       {message.edits?.map((edit, index) => <button className="proposal-button" key={edit.path}
@@ -350,6 +350,7 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
   const [mode, setMode] = useState<Agent['mode']>('debug');
   const [provider, setProvider] = useState(config.defaultProvider);
   const [attached, setAttached] = useState<string[]>([]);
+  const [openFile, setOpenFile] = useState<string>();
   const [review, setReview] = useState<Review | null>(null);
   const pending = useRef<{ text: string; lastId?: string } | null>(null);
   const transcript = useRef<HTMLDivElement>(null);
@@ -362,6 +363,7 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
   const live = connection === 'connected';
   const canPrompt = live && inControl && !state?.partial && !state?.failure;
   const fileCount = state?.project.files.length ?? 0;
+  const emptyOpenFile = state?.project.files.find(file => file.path === openFile && !file.text.trim());
   const lastMessage = state?.messages.at(-1);
   const inviteUrl = new URL(`/invite/${access.room}`, location.origin).href;
   useEffect(() => {
@@ -384,9 +386,14 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
   }
   function submit() {
     if (!canPrompt || !draft.trim()) return;
-    if (send({ type: 'prompt', text: draft, agent: { mode, provider, files: attached } })) {
+    if (send({ type: 'prompt', text: draft, agent: { mode, provider, files: attached, activeFile: openFile } })) {
       pending.current = { text: draft.trim(), lastId: lastMessage?.id };
     }
+  }
+  function promptForFile(path: string) {
+    setMode('build');
+    setDraft(current => current.trim() ? current : `Generate code for \`${path}\` that `);
+    input.current?.focus();
   }
   return <main className="workspace">
     <div className="room-title">
@@ -417,7 +424,8 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
     <div className="room-grid">
       <Project storageKey={`tracetogether:workspace:${access.room}:${access.participantId}`}
         project={state?.project} editable={Boolean(live && inControl)} attached={attached} setAttached={setAttached}
-        send={send} report={report} review={review} closeReview={() => setReview(null)}/>
+        send={send} report={report} review={review} closeReview={() => setReview(null)}
+        onOpenFileChange={setOpenFile} generateForFile={canPrompt ? promptForFile : undefined}/>
       <section className="chat" aria-label="Shared conversation">
         <div className="chat-header"><div><MessageSquare size={16}/> Agent</div>
           <span className={`status ${live ? 'online' : ''}`} role="status"><i/>{live ? 'Live' : connection === 'connecting' ? 'Connecting' : connection === 'reconnecting' ? 'Reconnecting' : 'Disconnected'}</span>
@@ -439,8 +447,10 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
           {(error || state?.failure) && <ErrorBanner>{error || state?.failure}</ErrorBanner>}
           {state?.failure && live && inControl && <div className="retry-actions">
             <button className="secondary" onClick={() => send({ type: 'retry' })}>Retry response</button>
-            {attached.length > 0 && <button className="secondary" onClick={() =>
-              send({ type: 'retry', agent: { mode, provider, files: attached } })}>Retry with selected files</button>}
+            <button className="secondary" onClick={() =>
+              send({ type: 'retry', agent: { mode, provider, files: attached, activeFile: openFile } })}>
+              {attached.length ? 'Retry with selected files' : 'Retry with current settings'}
+            </button>
           </div>}
           <div className="agent-controls">
             <div><label htmlFor="agent-mode">Mode</label><select id="agent-mode" value={mode} onChange={event => setMode(event.target.value as Agent['mode'])}>
@@ -462,7 +472,8 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
           </div>}
           <form className={`prompt-box ${!canPrompt ? 'is-disabled' : ''}`} onSubmit={event => { event.preventDefault(); submit(); }}>
             <textarea ref={input} aria-label="Debugging prompt" maxLength={maxPrompt} value={draft} disabled={!canPrompt}
-              placeholder={canPrompt ? mode === 'debug' ? 'Paste a trace or ask about the code…' : 'Describe what you want to build…' : !live ? 'Waiting for the room connection…' :
+              placeholder={canPrompt ? emptyOpenFile ? `Ask the agent to fill ${emptyOpenFile.path}…`
+                : mode === 'debug' ? 'Paste a trace or ask about the code…' : 'Describe what you want to build…' : !live ? 'Waiting for the room connection…' :
                 !inControl ? `${controller?.name ?? 'Your teammate'} has control.` : state?.failure ? 'Retry the response to continue.' : 'The assistant is responding…'}
               onChange={event => setDraft(event.target.value)} onKeyDown={event => {
                 if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {

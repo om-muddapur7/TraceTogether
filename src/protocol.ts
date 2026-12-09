@@ -11,7 +11,7 @@ export type Message = {
 export type Provider = 'demo' | 'openai' | 'gemini' | 'claude';
 export type LiveProvider = Exclude<Provider, 'demo'>;
 // An empty selection uses every saved file in the workspace.
-export type Agent = { mode: 'debug' | 'build'; provider: Provider; files: string[] };
+export type Agent = { mode: 'debug' | 'build'; provider: Provider; files: string[]; activeFile?: string };
 export type Model = { id: Provider; name: string; model: string; available: boolean };
 export type ProjectFile = { path: string; text: string; version: number };
 export type ProposedEdit = { path: string; text: string; version: number | null };

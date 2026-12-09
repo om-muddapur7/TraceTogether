@@ -13,6 +13,8 @@ type Props = {
   project?: RoomState['project']; editable: boolean; attached: string[];
   setAttached: (files: string[]) => void; send: (action: Action) => boolean;
   report: (message: string) => void; review: Review | null; closeReview: () => void;
+  onOpenFileChange: (path: string | undefined) => void;
+  generateForFile?: (path: string) => void;
 };
 const emptyProject: RoomState['project'] = { name: 'Untitled project', files: [] };
 const shortName = (path: string) => path.split('/').at(-1)!;
@@ -90,7 +92,10 @@ function EditReview({ review, file, editable, hasDraft, close, send }: {
   </dialog>;
 }
 
-export function Project({ storageKey, project = emptyProject, editable, attached, setAttached, send, report, review, closeReview }: Props) {
+export function Project({
+  storageKey, project = emptyProject, editable, attached, setAttached, send, report, review, closeReview,
+  onOpenFileChange, generateForFile,
+}: Props) {
   const [restored] = useState(() => restoreWorkspace(storageKey));
   const [selected, setSelected] = useState(restored.selected);
   const [tabs, setTabs] = useState(restored.tabs);
@@ -108,6 +113,7 @@ export function Project({ storageKey, project = emptyProject, editable, attached
   const draft = file ? drafts[file.path] : undefined;
   const conflict = Boolean(draft && file && draft.version !== file.version && draft.text !== file.text);
   const dirty = Boolean(draft && file && draft.text !== file.text);
+  useEffect(() => { onOpenFileChange(file?.path); }, [file?.path, onOpenFileChange]);
   const open = (path: string) => {
     setSelected(path);
     setTabs(current => current.includes(path) ? current : [...current, path]);
@@ -288,6 +294,8 @@ export function Project({ storageKey, project = emptyProject, editable, attached
         <div className="editor-toolbar">
           <span>{file.path.split('/').map((piece, index) => <span key={index}>{index > 0 && <ChevronRight size={12}/>} {piece}</span>)}</span>
           <div className="editor-tools">
+            {!file.text.trim() && !dirty && generateForFile && <button className="text-button" aria-label="Generate code for this file"
+              title="Generate code for this file" onClick={() => generateForFile(file.path)}><CodeXml size={14}/> <span>Generate code</span></button>}
             <button className="text-button" aria-label="Save to device" title="Download this file to your device" onClick={downloadFile}><Download size={14}/> <span>Download</span></button>
             <button className="text-button" aria-label="Save file" title="Save changes to the room" disabled={!editable || !dirty || conflict} onClick={save}><Save size={14}/> <span>Save</span></button>
           </div>

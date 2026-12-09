@@ -5,7 +5,20 @@ import {
 } from '../src/protocol.ts';
 
 export class WorkspaceError extends Error {}
-export type PromptContext = { agent: Agent; files: ProjectFile[]; model?: string };
+type FileTarget = { path: string; version: number | null; empty: boolean };
+export type PromptContext = { agent: Agent; files: ProjectFile[]; model?: string; target?: FileTarget };
+
+export function fileWritingRequest(prompt: string) {
+  return /\b(?:generate|create|write|fill|populate|scaffold|implement|build|add|make|replace)\b/i.test(prompt);
+}
+
+function namedFile(prompt: string) {
+  const quoted = [...prompt.matchAll(/[`"']([^\r\n`"']*\.[a-z][\w+-]*)[`"']/gi)].map(match => match[1]);
+  const plain = [...prompt.matchAll(/(?:^|[\s(])((?:[\w.-]+\/)*[\w-][\w.-]*\.[a-z][\w+-]*)(?=$|[\s),:;.!?])/gi)]
+    .map(match => match[1]);
+  const paths = [...new Set([...quoted, ...plain].filter(validFilePath))];
+  return paths.length === 1 ? paths[0] : undefined;
+}
 
 function checkedFile(input: unknown) {
   if (!input || typeof input !== 'object') throw new WorkspaceError('Invalid file.');
@@ -104,27 +117,39 @@ export function projectStore(db: DatabaseSync, transaction: <T>(work: () => T) =
     writeMeta(id: string, agent: Agent, edits: ProposedEdit[]) {
       db.prepare('INSERT INTO assistant_meta VALUES (?, ?)').run(id, JSON.stringify({ agent, edits }));
     },
-    context(room: string, input: unknown, fallback: Agent, models: Model[]): PromptContext {
+    context(room: string, input: unknown, fallback: Agent, models: Model[], prompt: string, previousTarget?: string): PromptContext {
       if (input !== undefined && (!input || typeof input !== 'object')) throw new WorkspaceError('Choose an agent and model.');
-      const { provider, mode, files: paths } = (input ?? fallback) as Agent;
+      const { provider, mode, files: paths, activeFile } = (input ?? fallback) as Agent;
       if (!models.some(item => item.id === provider && item.available)) throw new WorkspaceError('That model is unavailable.');
       if ((mode !== 'debug' && mode !== 'build') || !Array.isArray(paths) || paths.length > maxContextFiles ||
           paths.some(path => typeof path !== 'string') || new Set(paths).size !== paths.length) {
         throw new WorkspaceError('Choose a valid agent and up to four workspace files.');
       }
-      if (!paths.length) return { agent: { provider, mode, files: [] }, files: list(room) };
-      const files = paths.map(path => getFile(room, path));
-      if (files.some(file => !file)) throw new WorkspaceError('One of the attached files is unavailable.');
-      const selected = files as ProjectFile[];
-      return { agent: { provider, mode, files: selected.map(file => file.path) }, files: selected };
+      const initialFiles = paths.length ? paths.map(path => getFile(room, path)) : list(room);
+      if (initialFiles.some(file => !file)) throw new WorkspaceError('One of the attached files is unavailable.');
+      const files = initialFiles as ProjectFile[];
+      const context: PromptContext = {
+        agent: { provider, mode, files: paths.length ? files.map(file => file.path) : [] },
+        files,
+      };
+      const writing = fileWritingRequest(prompt);
+      const open = typeof activeFile === 'string' && validFilePath(activeFile) ? getFile(room, activeFile) : undefined;
+      const named = writing ? namedFile(prompt) : undefined;
+      const targetPath = previousTarget ?? named ?? ((writing || mode === 'build') && open?.text.trim() === '' ? open.path : undefined);
+      if (!targetPath) return context;
+      const target = getFile(room, targetPath);
+      if (target && !files.some(file => file.path === target.path)) files.push(target);
+      context.target = { path: target?.path ?? targetPath, version: target?.version ?? null, empty: !target?.text.trim() };
+      return context;
     },
   };
 }
 
-export function extractEdits(raw: string, files: ProjectFile[]) {
+export function extractEdits(raw: string, files: ProjectFile[], target?: FileTarget) {
   const edits: ProposedEdit[] = [];
   const seen = new Set<string>();
-  const text = raw.replace(/^````file ([^\r\n]+)\r?\n([\s\S]*?)^````[ \t]*$/gm, (block, path: string, text: string) => {
+  function addEdit(block: string, filename: string, text: string) {
+    const path = filename.trim().replace(/^(["'`])(.+)\1$/, '$2');
     try { checkedFile({ path, text }); } catch { return block; }
     const key = path.toLowerCase();
     if (seen.has(key) || edits.length >= maxContextFiles) return block;
@@ -132,6 +157,26 @@ export function extractEdits(raw: string, files: ProjectFile[]) {
     const current = files.find(file => file.path.toLowerCase() === key);
     edits.push({ path: current?.path ?? path, text, version: current?.version ?? null });
     return '';
-  }).trim();
+  }
+  let text = raw.replace(/^<<<FILE[ \t]+([^\r\n]+?)>>>[ \t]*\r?\n([\s\S]*?)^<<<END FILE>>>[ \t]*\r?$/gm, addEdit)
+    .replace(/^(`{3,})file[ \t]+([^\r\n]+)\r?\n([\s\S]*?)^\1[ \t]*\r?$/gm,
+      (block, _fence: string, filename: string, code: string) => addEdit(block, filename, code))
+    .trim();
+  if (!edits.length && target?.empty) {
+    const blocks = [...raw.matchAll(/^(`{2,})[^`\r\n]*\r?\n([\s\S]*?)^\1[ \t]*\r?$/gm)];
+    const block = blocks.length === 1 ? blocks[0] : undefined;
+    const header = block && /^file[ \t]+([^\r\n]+)\r?\n/.exec(block[2]);
+    const code = header ? header[1].trim() === target.path ? block![2].slice(header[0].length) : '' : block?.[2];
+    if (block && code?.trim()) {
+      try {
+        const file = checkedFile({ path: target.path, text: code });
+        edits.push({ ...file, version: target.version });
+        text = raw.replace(block[0], '').trim();
+      } catch { /* Keep unrecognized content as a transcript reply. */ }
+    }
+  }
+  if (target && !edits.some(edit => edit.path === target.path)) {
+    text = [text, `No file change was proposed for ${target.path}. Ask the agent to return the complete file.`].filter(Boolean).join('\n\n');
+  }
   return { text: text || 'Review the proposed changes below.', edits };
 }

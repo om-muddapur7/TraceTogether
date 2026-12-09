@@ -2,6 +2,21 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import type { Message, Provider } from '../src/protocol.ts';
+import { extractEdits } from '../server/workspace.ts';
+
+test('a file proposal targets the saved revision and leaves ambiguous snippets for review as text', () => {
+  const target = { path: 'src/sample.ts', version: 3, empty: true };
+  const saved = [{ path: target.path, version: target.version, text: '' }];
+  const proposal = { path: target.path, version: 3, text: 'export const value = 1;\n' };
+  assert.deepEqual(extractEdits('```file src/sample.ts\nexport const value = 1;\n```', saved, target).edits, [proposal]);
+  assert.deepEqual(extractEdits('<<<FILE src/sample.ts>>>\nexport const value = 1;\n<<<END FILE>>>', saved, target).edits, [proposal]);
+  assert.deepEqual(extractEdits('``多様\nfile src/sample.ts\nexport const value = 1;\n``', saved, target).edits, [proposal]);
+  assert.equal(extractEdits('``多様\nfile different.ts\nexport const value = 1;\n``', saved, target).edits.length, 0);
+  const ordinary = '```ts\nexport const value = 1;\n```';
+  assert.deepEqual(extractEdits(ordinary, saved, target).edits, [proposal]);
+  assert.equal(extractEdits(ordinary, saved, { ...target, empty: false }).edits.length, 0);
+  assert.equal(extractEdits(`${ordinary}\n\n${ordinary}`, saved, target).edits.length, 0);
+});
 
 test('all three provider adapters stream text using the selected model and file snapshot', async t => {
   const requests: { url: string; headers: Record<string, unknown>; body: Record<string, unknown> }[] = [];
@@ -68,4 +83,13 @@ test('all three provider adapters stream text using the selected model and file 
     assert.match(encoded, /const selected = true/);
     assert.match(encoded, /Earlier response/);
   }
+});
+
+test('model failures report availability, billing, and input limits without exposing provider details', async () => {
+  const { modelFailureMessage } = await import('../server/model.ts');
+  assert.match(modelFailureMessage('gemini', { status: 503, message: 'private provider details' }), /temporarily unavailable \(HTTP 503\)/);
+  const credit = modelFailureMessage('openai', { code: 'credit_balance_exhausted', message: 'private provider details' });
+  assert.match(credit, /out of credits/);
+  assert.doesNotMatch(credit, /private provider details/);
+  assert.match(modelFailureMessage('claude', { code: 'context_length_exceeded', status: 400 }), /Select fewer workspace files/);
 });

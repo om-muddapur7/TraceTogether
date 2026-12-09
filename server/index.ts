@@ -9,7 +9,7 @@ import Stripe from 'stripe';
 import { WebSocket, WebSocketServer } from 'ws';
 import { maxPrompt, type Access, type Config, type InviteRoster, type Message, type Plan, type RoomState, type ServerEvent } from '../src/protocol.ts';
 import { authMode, defaultProvider, host, models, origin, port, prices } from './config.ts';
-import { generate } from './model.ts';
+import { generate, modelFailureMessage } from './model.ts';
 import { extractEdits, projectStore, WorkspaceError, type PromptContext } from './workspace.ts';
 
 const file = resolve(process.env.DB_PATH || 'data/tracetogether.sqlite');
@@ -258,7 +258,7 @@ async function runGeneration(id: string, promptId: string, partial: Message, con
       broadcast(id, { type: 'delta', id: partial.id, text });
     }
     if (!partial.text.trim()) throw new Error('Empty reply.');
-    const { text, edits } = extractEdits(partial.text, context.files);
+    const { text, edits } = extractEdits(partial.text, context.files, context.target);
     transaction(() => {
       insertMessage.run(partial.id, id, partial.role, null, text);
       projects.writeMeta(partial.id, context.agent, edits);
@@ -266,8 +266,9 @@ async function runGeneration(id: string, promptId: string, partial: Message, con
       setFailure.run(null, id);
     });
   } catch (error) {
-    console.error('Generation failed:', error instanceof Error ? error.name : 'Unknown error');
-    setFailure.run('The assistant response failed. The controller can retry the last prompt.', id);
+    const message = modelFailureMessage(context.agent.provider, error);
+    console.error('Generation failed:', message);
+    setFailure.run(message, id);
   } finally {
     active.delete(id);
     sync(id);
@@ -309,12 +310,13 @@ function handleAction(member: Member, action: Record<string, unknown>) {
     throw new Rejection(400, `Enter a prompt between 1 and ${maxPrompt.toLocaleString('en-US')} characters.`);
   }
   const previous = action.type === 'retry' ? messages(id).at(-1) : undefined;
-  const context = previous && action.agent === undefined ? projects.readContext(previous.id) ?? defaultContext()
-    : projects.context(id, action.agent, defaultContext().agent, models);
+  const previousContext = previous ? projects.readContext(previous.id) : undefined;
+  const context = previous && action.agent === undefined ? previousContext ?? defaultContext()
+    : projects.context(id, action.agent, defaultContext().agent, models, previous?.text ?? prompt, previousContext?.target?.path);
   const provider = context.agent.provider;
   const configured = models.find(item => item.id === provider && item.available);
   if (!configured || (context.model && context.model !== configured.model)) {
-    throw new WorkspaceError('The model used for this prompt is unavailable. Restore its server configuration to retry.');
+    throw new WorkspaceError('The original model is unavailable. Choose a model and retry with the current settings.');
   }
   context.model = provider === 'demo' ? undefined : configured.model;
   const promptId = previous?.id ?? randomUUID();
