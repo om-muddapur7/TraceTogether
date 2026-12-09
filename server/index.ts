@@ -7,7 +7,7 @@ import express, { type Request, type Response } from 'express';
 import { createClerkClient } from '@clerk/backend';
 import Stripe from 'stripe';
 import { WebSocket, WebSocketServer } from 'ws';
-import { maxPrompt, type Access, type Config, type Message, type Plan, type RoomState, type ServerEvent } from '../src/protocol.ts';
+import { maxPrompt, type Access, type Config, type InviteRoster, type Message, type Plan, type RoomState, type ServerEvent } from '../src/protocol.ts';
 import { authMode, defaultProvider, host, models, origin, port, prices } from './config.ts';
 import { generate } from './model.ts';
 import { extractEdits, projectStore, WorkspaceError, type PromptContext } from './workspace.ts';
@@ -105,13 +105,21 @@ function bearer(req: Request) {
   return req.get('authorization')?.match(/^Bearer (.+)$/i)?.[1];
 }
 
+function participants(id: string) {
+  const online = new Set(Array.from(peers.get(id) ?? [], (peer) => peer.member.id));
+  return members(id).map(({ id, name }) => ({ id, name, online: online.has(id) }));
+}
+function invitedRoom(id: string) {
+  const found = tokenShape.test(id) && room(id);
+  if (!found) throw new Rejection(404, 'This invite link is invalid.');
+  return found;
+}
 function snapshot(id: string): RoomState {
   const current = room(id)!;
   const partial = active.get(id) ?? null;
-  const online = new Set(Array.from(peers.get(id) ?? [], (peer) => peer.member.id));
   return {
     controllerId: current.controllerId,
-    participants: members(id).map(({ id, name }) => ({ id, name, online: online.has(id) })),
+    participants: participants(id),
     messages: messages(id),
     partial,
     failure: partial ? null : current.failure,
@@ -168,11 +176,21 @@ app.post('/api/rooms', async (req, res) => {
   });
   res.status(201).json(access);
 });
+app.get('/api/rooms/:id/invite', async (req, res) => {
+  await accountFor(bearer(req));
+  const current = invitedRoom(req.params.id);
+  const roster = participants(current.id);
+  const preview: InviteRoster = {
+    participants: roster.map(({ id, name, online }) => ({ name, online, controller: id === current.controllerId })),
+    full: roster.length >= 2,
+  };
+  res.json(preview);
+});
 app.post('/api/rooms/:id/join', async (req, res) => {
   const account = await accountFor(bearer(req));
   const name = displayName(req.body?.name);
   const id = req.params.id;
-  if (!tokenShape.test(id) || !room(id)) throw new Rejection(404, 'This invite link is invalid.');
+  invitedRoom(id);
   const access = transaction(() => {
     const existing = members(id);
     if (account && existing.some((member) => member.account === account)) {
@@ -232,7 +250,7 @@ server.on('upgrade', (req: IncomingMessage, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws));
 });
 
-async function runGeneration(id: string, partial: Message, context: PromptContext) {
+async function runGeneration(id: string, promptId: string, partial: Message, context: PromptContext) {
   try {
     for await (const text of generate(messages(id), context)) {
       partial.text += text;
@@ -244,6 +262,7 @@ async function runGeneration(id: string, partial: Message, context: PromptContex
     transaction(() => {
       insertMessage.run(partial.id, id, partial.role, null, text);
       projects.writeMeta(partial.id, context.agent, edits);
+      projects.releaseContextFiles(promptId);
       setFailure.run(null, id);
     });
   } catch (error) {
@@ -290,7 +309,7 @@ function handleAction(member: Member, action: Record<string, unknown>) {
     throw new Rejection(400, `Enter a prompt between 1 and ${maxPrompt.toLocaleString('en-US')} characters.`);
   }
   const previous = action.type === 'retry' ? messages(id).at(-1) : undefined;
-  const context = previous ? projects.readContext(previous.id) ?? defaultContext()
+  const context = previous && action.agent === undefined ? projects.readContext(previous.id) ?? defaultContext()
     : projects.context(id, action.agent, defaultContext().agent, models);
   const provider = context.agent.provider;
   const configured = models.find(item => item.id === provider && item.available);
@@ -298,18 +317,18 @@ function handleAction(member: Member, action: Record<string, unknown>) {
     throw new WorkspaceError('The model used for this prompt is unavailable. Restore its server configuration to retry.');
   }
   context.model = provider === 'demo' ? undefined : configured.model;
+  const promptId = previous?.id ?? randomUUID();
   transaction(() => {
     if (action.type === 'prompt') {
-      const promptId = randomUUID();
       insertMessage.run(promptId, id, 'user', member.id, prompt);
-      projects.writeContext(promptId, context);
     }
+    projects.writeContext(promptId, context);
     setFailure.run('The assistant response was interrupted. The controller can retry the last prompt.', id);
   });
   const partial: Message = { id: randomUUID(), role: 'assistant', author: null, text: '', agent: context.agent };
   active.set(id, partial);
   sync(id);
-  void runGeneration(id, partial, context);
+  void runGeneration(id, promptId, partial, context);
 }
 
 const alive = new WeakSet<WebSocket>();
@@ -373,7 +392,7 @@ wss.on('connection', (socket) => {
 
 if (process.argv.includes('--static')) {
   app.use(express.static('dist'));
-  app.get(['/', '/room/:id'], (_req, res) => { res.sendFile(resolve('dist/index.html')); });
+  app.get(['/', '/room/:id', '/invite/:id'], (_req, res) => { res.sendFile(resolve('dist/index.html')); });
 } else {
   const { createServer: createVite } = await import('vite');
   const vite = await createVite({

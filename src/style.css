@@ -61,11 +61,22 @@ input::placeholder, textarea::placeholder { color: #656c60; }
 .entry-controls button, .sign-in { min-height: 41px; padding: 0 13px; white-space: nowrap; }
 .entry-link { margin-top: 10px; margin-left: -6px; color: var(--muted); }
 .sign-in, .hero .error-banner { margin-top: 20px; }
+.invite-roster { max-width: 455px; margin-top: 24px; border-block: 1px solid var(--line); padding: 10px 0; }
+.invite-roster h2 { font-size: 13px; }
+.invite-roster ul { list-style: none; margin: 6px 0; padding: 0; }
+.invite-roster li { display: flex; align-items: center; gap: 7px; min-height: 30px; }
+.invite-person-name { font-weight: 620; overflow-wrap: anywhere; }
+.invite-roster .person-status { margin-left: auto; }
+.invite-roster p { color: var(--muted); font-size: 12px; }
+.resume-invite { margin-top: 12px; }
+.resume-invite p { margin-top: 6px; color: var(--muted); font-size: 12px; }
 .room-shell { display: flex; flex-direction: column; height: 100dvh; overflow: clip; }
 .room-shell .topbar { flex: none; }
 .workspace { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: clip; }
 .room-title { min-height: 55px; display: flex; align-items: center; gap: 17px; padding: 7px 16px; border-bottom: 1px solid var(--line); }
 .room-title h1 { font-size: 16px; letter-spacing: -.025em; white-space: nowrap; }
+.room-heading { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; }
+.room-label { color: var(--muted); font: 10px var(--mono); white-space: nowrap; }
 .room-actions { margin-left: auto; flex-shrink: 0; }
 .room-people { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .person { display: flex; gap: 5px; align-items: center; min-width: 0; font-size: 11px; white-space: nowrap; }
@@ -146,7 +157,8 @@ input::placeholder, textarea::placeholder { color: #656c60; }
 .agent-controls { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: end; gap: 7px; padding-bottom: 7px; }
 .agent-controls > div { display: grid; min-width: 0; gap: 2px; color: var(--muted); font-size: 10px; }
 .agent-controls select { height: 29px; font-size: 11px; padding: 3px; color: var(--ink); }
-.attachments { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.attachments { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.context-label { color: var(--muted); font-size: 11px; }
 .attachments button { display: flex; align-items: center; gap: 5px; border: 1px solid #d0d4c7; padding: 2px 4px; color: #425b43; border-radius: 3px; background: #f7f7ef; font: 10px var(--mono); }
 .prompt-box { display: flex; align-items: end; gap: 3px; background: #fcfbf8; border: 1px solid #caccbf; border-radius: 5px; padding: 4px; }
 .prompt-box:focus-within { border-color: #69886e; }
@@ -155,7 +167,7 @@ input::placeholder, textarea::placeholder { color: #656c60; }
 .send-button { width: 31px; min-height: 31px; padding: 0; }
 .composer-hint { margin-top: 5px; color: var(--muted); font-size: 10px; }
 .error-banner { display: flex; gap: 5px; align-items: start; color: #752f29; background: #f4e3dc; border: 1px solid #ddbab0; padding: 6px; margin-bottom: 7px; border-radius: 4px; font-size: 12px; }
-.retry { margin-bottom: 6px; }
+.retry-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .loading { display: grid; min-height: 100dvh; place-content: center; padding: 20px; }
 .plan-dialog { border: 1px solid var(--line); background: var(--paper); color: var(--ink); padding: 15px; border-radius: 7px; width: min(715px, calc(100% - 22px)); max-height: calc(100% - 22px); }
 .plan-dialog::backdrop { background: #20291f8c; }

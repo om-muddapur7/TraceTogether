@@ -5,13 +5,16 @@ import {
   Activity, ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUp, Check, ChevronRight, CircleAlert,
   CodeXml, CreditCard, FileDiff, Link2, MessageSquare, Plus, Terminal, X,
 } from 'lucide-react';
-import { maxPrompt, type Access, type Action, type Agent, type Config, type Message, type Plan, type ProposedEdit, type Provider, type RoomState, type ServerEvent } from './protocol';
+import { maxPrompt, type Access, type Action, type Agent, type Config, type InviteRoster, type Message, type Plan, type ProposedEdit, type Provider, type RoomState, type ServerEvent } from './protocol';
 import { Project } from './project';
 import './style.css';
 
 type GetToken = () => Promise<string | null>;
 const noToken: GetToken = async () => null;
-const roomFromPath = () => location.pathname.match(/^\/room\/([^/]+)\/?$/)?.[1] ?? '';
+function roomRoute() {
+  const match = location.pathname.match(/^\/(room|invite)\/([^/]+)\/?$/);
+  return { room: match?.[2] ?? '', invite: match?.[1] === 'invite' };
+}
 const inviteNameKey = (room: string) => `tracetogether:invite-name:${room}`;
 const sample = "TypeError: Cannot read properties of undefined (reading 'map')\n    at ProductList (ProductList.tsx:18:23)\n\nWhy does this happen on the first render?";
 const plans = [
@@ -32,13 +35,27 @@ async function api<T>(path: string, token: string | null, body?: object): Promis
 function storageKey(room: string, identity: string) {
   return `tracetogether:${identity}:${room}`;
 }
-function storedAccess(room: string, identity: string): Access | null {
+function tabSeatKey(room: string, identity: string) {
+  return `tracetogether:seat:${identity}:${room}`;
+}
+function readAccess(storage: Storage, key: string, room: string): Access | null {
   try {
-    const value = localStorage.getItem(storageKey(room, identity));
-    return value ? JSON.parse(value) as Access : null;
+    const value = JSON.parse(storage.getItem(key) ?? 'null') as Access | null;
+    return value?.room === room && typeof value.credential === 'string' && typeof value.participantId === 'string'
+      ? value : null;
   } catch {
     return null;
   }
+}
+function storedAccess(room: string, identity: string) {
+  return readAccess(sessionStorage, tabSeatKey(room, identity), room)
+    ?? readAccess(localStorage, storageKey(room, identity), room);
+}
+function rememberAccess(access: Access, identity: string) {
+  const key = storageKey(access.room, identity);
+  const value = JSON.stringify(access);
+  sessionStorage.setItem(tabSeatKey(access.room, identity), value);
+  if (!readAccess(localStorage, key, access.room)) localStorage.setItem(key, value);
 }
 
 function Brand() {
@@ -112,8 +129,46 @@ function Plans({ config, getToken, close }: { config: Config; getToken: GetToken
   </dialog>;
 }
 
-function Entry({ room, submit, signIn }: {
-  room: string; submit: (name: string) => Promise<void>; signIn?: ReactNode;
+function InviteParticipants({ room, getToken }: { room: string; getToken: GetToken }) {
+  const [roster, setRoster] = useState<InviteRoster>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      try {
+        const preview = await api<InviteRoster>(`/api/rooms/${encodeURIComponent(room)}/invite`, await getToken());
+        if (!active) return;
+        setRoster(preview);
+        setError('');
+      } catch (failure) {
+        if (!active) return;
+        setRoster(undefined);
+        setError(failure instanceof Error ? failure.message : 'Could not load participants.');
+      }
+      if (active) timer = setTimeout(refresh, 4000);
+    }
+    void refresh();
+    return () => { active = false; clearTimeout(timer); };
+  }, [room, getToken]);
+
+  return <section className="invite-roster" aria-label="Room participants">
+    <h2>Room participants</h2>
+    {roster ? <>
+      <ul>{roster.participants.map((person, index) => <li key={index}>
+        <span className="avatar" aria-hidden="true">{person.name.charAt(0).toUpperCase()}</span>
+        <span className="invite-person-name">{person.name}</span>
+        {person.controller && <span className="control-badge">Control</span>}
+        <span className="person-status"><i className={`presence ${person.online ? 'online' : ''}`}/>{person.online ? 'Online' : 'Offline'}</span>
+      </li>)}</ul>
+      <p>{roster.full ? 'Both seats are taken.' : 'One seat is available.'}</p>
+    </> : <p role={error ? 'alert' : 'status'}>{error || 'Loading participants…'}</p>}
+  </section>;
+}
+
+function Entry({ room, submit, signIn, getToken, resume, accountAlreadyJoined }: {
+  room: string; submit: (name: string) => Promise<void>; signIn?: ReactNode; getToken: GetToken;
+  resume?: () => void; accountAlreadyJoined: boolean;
 }) {
   const [name, setName] = useState(() => room ? sessionStorage.getItem(inviteNameKey(room)) ?? '' : '');
   const [invite, setInvite] = useState('');
@@ -142,9 +197,10 @@ function Entry({ room, submit, signIn }: {
     event.preventDefault();
     try {
       const url = new URL(invite.trim(), location.origin);
-      if (url.origin !== location.origin || !/^\/room\/[A-Za-z0-9_-]{43}\/?$/.test(url.pathname)) throw new Error();
-      sessionStorage.setItem(inviteNameKey(url.pathname.split('/')[2]), name.trim());
-      location.assign(url.pathname);
+      const match = url.pathname.match(/^\/(?:room|invite)\/([A-Za-z0-9_-]{43})\/?$/);
+      if (url.origin !== location.origin || !match) throw new Error();
+      sessionStorage.setItem(inviteNameKey(match[1]), name.trim());
+      location.assign(`/invite/${match[1]}`);
     } catch { setError('Paste a TraceTogether invite link from this server.'); }
   }
   return <main className="landing">
@@ -155,7 +211,12 @@ function Entry({ room, submit, signIn }: {
           ? 'Choose how your teammate will see you in the room.'
           : 'Share a project, work through a bug, and review changes with an AI agent as you pair.'}</p>
         {error && <ErrorBanner>{error}</ErrorBanner>}
-        {signIn ?? (showInvite && nameConfirmed ? <form className="entry-form" onSubmit={openInvite}>
+        {room && !signIn && <InviteParticipants room={room} getToken={getToken}/>}
+        {resume && !signIn && <div className="resume-invite">
+          <button className="secondary" onClick={resume}>Resume saved seat</button>
+          {accountAlreadyJoined && <p>This account already has a seat. Your teammate can join with their own account.</p>}
+        </div>}
+        {signIn ?? (accountAlreadyJoined ? null : showInvite && nameConfirmed ? <form className="entry-form" onSubmit={openInvite}>
           <label htmlFor="invite">Invite link</label>
           <div className="entry-controls"><input id="invite" required value={invite} onChange={event => setInvite(event.target.value)} placeholder="Paste invite link"/>
             <button className="primary">Open link <ArrowRight size={16}/></button></div>
@@ -300,7 +361,9 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
   const inControl = state?.controllerId === access.participantId;
   const live = connection === 'connected';
   const canPrompt = live && inControl && !state?.partial && !state?.failure;
+  const fileCount = state?.project.files.length ?? 0;
   const lastMessage = state?.messages.at(-1);
+  const inviteUrl = new URL(`/invite/${access.room}`, location.origin).href;
   useEffect(() => {
     if (pending.current && lastMessage?.author === access.participantId &&
       lastMessage.id !== pending.current.lastId && lastMessage.text === pending.current.text) {
@@ -314,7 +377,7 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
   }, [state]);
   async function copyInvite() {
     try {
-      await navigator.clipboard.writeText(location.href);
+      await navigator.clipboard.writeText(inviteUrl);
       setCopied(true);
       setTimeout(() => setCopied(false), 2200);
     } catch { setShowLink(true); }
@@ -327,12 +390,12 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
   }
   return <main className="workspace">
     <div className="room-title">
-      <h1>Debugging room</h1>
+      <div className="room-heading"><h1>Debugging room</h1><span className="room-label" title="Room reference">Room {access.room.slice(0, 6)}</span></div>
       <div className="room-people" role="list" aria-label="Participants">
         {[me, other].map((person, index) => <div key={index} className="person" role="listitem">
           <span className={`avatar ${person ? '' : 'empty-avatar'}`}>{person ? person.name.charAt(0).toUpperCase() : <Plus size={13}/>}</span>
           <span className="person-info">
-            <span className="person-name">{person?.name ?? 'Open seat'}{person && index === 0 && <small> (you)</small>}</span>
+            <span className="person-name" title={person?.name}>{person?.name ?? 'Open seat'}{person && index === 0 && <small> (you)</small>}</span>
             <span className="person-status"><i className={`presence ${live && person?.online ? 'online' : ''}`}/>
               {person ? !live ? 'Checking connection' : person.online ? 'Online' : 'Offline' : 'Waiting for teammate'}
             </span>
@@ -348,7 +411,7 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
       </div>
     </div>
     {showLink && <div className="manual-invite"><label htmlFor="manual-invite">Invite link</label>
-      <input id="manual-invite" readOnly autoFocus value={location.href} onFocus={event => event.target.select()}/>
+      <input id="manual-invite" readOnly autoFocus value={inviteUrl} onFocus={event => event.target.select()}/>
       <button className="icon-button" aria-label="Close invite link" onClick={() => setShowLink(false)}><X size={17}/></button>
     </div>}
     <div className="room-grid">
@@ -365,7 +428,7 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
         }}>
           {state && state.messages.length === 0 && <div className="empty">
             <h2>{mode === 'debug' ? 'Investigate a bug' : 'Draft a project'}</h2>
-            <p>{mode === 'debug' ? 'Paste a trace or attach a saved file from the explorer.' : 'Describe what to build. Review the proposed files before applying them.'}</p>
+            <p>{mode === 'debug' ? 'Ask about your project or paste a trace. The agent uses your saved files.' : 'Describe what to build. Review the proposed files before applying them.'}</p>
             {canPrompt && mode === 'debug' && <button className="text-button" onClick={() => { setDraft(sample); input.current?.focus(); }}>
               <Terminal size={14}/> Try a sample trace</button>}
           </div>}
@@ -374,7 +437,11 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
         </div>
         <div className="composer">
           {(error || state?.failure) && <ErrorBanner>{error || state?.failure}</ErrorBanner>}
-          {state?.failure && live && inControl && <button className="secondary retry" onClick={() => send({ type: 'retry' })}>Retry response</button>}
+          {state?.failure && live && inControl && <div className="retry-actions">
+            <button className="secondary" onClick={() => send({ type: 'retry' })}>Retry response</button>
+            {attached.length > 0 && <button className="secondary" onClick={() =>
+              send({ type: 'retry', agent: { mode, provider, files: attached } })}>Retry with selected files</button>}
+          </div>}
           <div className="agent-controls">
             <div><label htmlFor="agent-mode">Mode</label><select id="agent-mode" value={mode} onChange={event => setMode(event.target.value as Agent['mode'])}>
               <option value="debug">Debug</option><option value="build">Build</option>
@@ -385,9 +452,13 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
               </option>)}
             </select></div>
           </div>
-          {attached.length > 0 && <div className="attachments" aria-label="Files attached to the next prompt">
+          {fileCount > 0 && <div className="attachments" aria-label="Files used for the next prompt">
+            <span className="context-label">{attached.length
+              ? `${attached.length} selected of ${fileCount} saved`
+              : `All ${fileCount} saved ${fileCount === 1 ? 'file' : 'files'}`}</span>
             {attached.map(path => <button key={path} type="button" title={path} aria-label={`Remove ${path}`}
               onClick={() => setAttached(files => files.filter(item => item !== path))}>{path.split('/').at(-1)}<X size={12}/></button>)}
+            {attached.length > 0 && <button type="button" onClick={() => setAttached([])}>Use all files</button>}
           </div>}
           <form className={`prompt-box ${!canPrompt ? 'is-disabled' : ''}`} onSubmit={event => { event.preventDefault(); submit(); }}>
             <textarea ref={input} aria-label="Debugging prompt" maxLength={maxPrompt} value={draft} disabled={!canPrompt}
@@ -413,30 +484,36 @@ function RoomView({ access, getToken, config }: { access: Access; getToken: GetT
 function Shell({ config, getToken, identity, signIn, account }: {
   config: Config; getToken: GetToken; identity: string; signIn?: ReactNode; account?: ReactNode;
 }) {
-  const [room, setRoom] = useState(roomFromPath);
-  const [access, setAccess] = useState(() => storedAccess(room, identity));
+  const [route, setRoute] = useState(roomRoute);
+  const [access, setAccess] = useState(() => route.invite ? null : storedAccess(route.room, identity));
   const [showPlans, setShowPlans] = useState(() => new URLSearchParams(location.search).has('plans'));
   useEffect(() => {
     const onPop = () => {
-      const nextRoom = roomFromPath();
-      setRoom(nextRoom); setAccess(storedAccess(nextRoom, identity));
+      const next = roomRoute();
+      setRoute(next);
+      setAccess(next.invite ? null : storedAccess(next.room, identity));
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, [identity]);
-  async function enter(name: string) {
-    const endpoint = room ? `/api/rooms/${room}/join` : '/api/rooms';
-    const value = await api<Access>(endpoint, await getToken(), { name });
-    localStorage.setItem(storageKey(value.room, identity), JSON.stringify(value));
-    if (!room) history.pushState(null, '', `/room/${value.room}`);
-    setRoom(value.room);
+  function activateSeat(value: Access) {
+    rememberAccess(value, identity);
+    if (!route.room) history.pushState(null, '', `/room/${value.room}`);
+    else if (route.invite) history.replaceState(null, '', `/room/${value.room}`);
+    setRoute({ room: value.room, invite: false });
     setAccess(value);
   }
+  async function enter(name: string) {
+    const endpoint = route.room ? `/api/rooms/${encodeURIComponent(route.room)}/join` : '/api/rooms';
+    activateSeat(await api<Access>(endpoint, await getToken(), { name }));
+  }
   const inRoom = Boolean(access && !signIn);
+  const savedSeat = route.invite && !signIn ? storedAccess(route.room, identity) : null;
   return <div className={inRoom ? 'app-shell room-shell' : 'app-shell'}>
     <Topbar config={config} account={account} showPlans={() => setShowPlans(true)}/>
-    {access && !signIn ? <RoomView key={access.room} access={access} getToken={getToken} config={config}/>
-      : <Entry key={room} room={room} submit={enter} signIn={signIn}/>}
+    {access && !signIn ? <RoomView key={access.participantId} access={access} getToken={getToken} config={config}/>
+      : <Entry key={route.room} room={route.room} submit={enter} signIn={signIn} getToken={getToken}
+        resume={savedSeat ? () => activateSeat(savedSeat) : undefined} accountAlreadyJoined={Boolean(savedSeat && config.clerkKey)}/>}
     {showPlans && <Plans config={config} getToken={getToken} close={() => {
       setShowPlans(false);
       if (location.search) history.replaceState(null, '', location.pathname);

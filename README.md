@@ -16,7 +16,7 @@ Open [http://localhost:5173](http://localhost:5173). Demo authentication and the
 ## Two-browser demo
 
 1. In browser profile A, enter **Alex** and choose **Create room**, then **Copy invite**.
-2. In a second browser profile or a different browser, choose **I have an invite link**, enter **Blair**, and choose **Continue**. Paste the link and choose **Open link**, then **Join room**. Opening a copied link directly also requires a display name before joining. Blair can see the workspace while Alex has control.
+2. Open the copied invite link in a second tab or browser profile. The invite page shows display names, presence, and who has control. Enter **Blair** and choose **Join room**. In guest mode, a second tab in the same profile can take its own seat and keeps it on refresh. In Clerk mode, developers use distinct accounts. **Resume saved seat** returns the current browser to a seat it already knows.
 3. In Alex’s browser, choose **Try a sample trace** and send it. You can also paste this trace and ask why it fails on the first render:
 
    ```text
@@ -29,11 +29,13 @@ Open [http://localhost:5173](http://localhost:5173). Demo authentication and the
 6. As Blair, ask **How should I test that fix?** The demo response should refer back to the original undefined-list error.
 7. Refresh either browser. Both should still show the same transcript and Blair in control. Open the invite in a third clean profile to see the two-person limit.
 
+For teammates on different devices, use an HTTPS deployment with Clerk enabled and set `APP_ORIGIN` to its shared URL. A `localhost` invite is for browser profiles on the machine running the server.
+
 ## Use the project workspace
 
 1. Use the pencil next to the project name to name the workspace. Choose **Import folder** to bring in a source folder with its nested paths, **Import files** for individual files, or **New file** to create a path such as `src/index.ts`. Folder import skips common dependency, version control, build, and credential files, plus binary or oversized entries. The workspace stores up to 250 files and 1,200,000 characters total, with a 40,000-character limit per file.
 2. Open a file in the explorer and edit it in the middle pane. Drafts and open tabs restore when you reopen the room in the same browser profile. Choose **Save** or press **Ctrl/⌘ + S** to publish the edit to your teammate. Choose **Download** to save a copy of the current file to your device. If the shared revision changes, the editor keeps the draft and prevents overwriting the newer revision.
-3. Check up to four files in the explorer to attach their saved contents to the next prompt. Use **Debug** to investigate an issue, or **Build** to draft a project or feature. Choose the provider from **Model**. The provider gets the prior conversation and the files attached to this prompt.
+3. The agent gets all saved room files by default. Check up to four files in the explorer to use that selection or choose **Use all files** to restore the default. If a model rejects a large workspace, select fewer files and use **Retry with selected files**. Use **Debug** to investigate an issue, or **Build** to draft a project or feature.
 4. To try the Build flow for free, select **Build** and **Demo**, then ask to start a TypeScript project. Select **Review** on `src/main.ts` to inspect the proposal, then **Apply change**. Applying an edit requires control and the expected file revision.
 
 ## Configuration
@@ -57,7 +59,7 @@ Copy `.env.example` to `.env` and restart the server after editing it.
 ### Clerk, model providers, and Stripe
 
 - In Clerk mode, sign in with distinct Clerk accounts in the two browser profiles. Each server-issued room credential is tied to the account and browser storage. Sign in to the same account in the original profile to resume a room after signing out. Configure the browser-facing origin in your Clerk deployment. The server checks Clerk tokens for room creation, joins, and WebSocket connections. [Clerk setup](https://clerk.com/docs/react/getting-started/quickstart)
-- Configure provider keys and model IDs in the server’s `.env` and restart. The same configured models are available in guest rooms and Clerk-authenticated rooms. The browser picker lists the configured models and Demo. The selected provider receives one request per accepted prompt or retry, with the room transcript, current prompt, and saved files selected for that prompt. Demo replies stay local. [OpenAI Responses](https://developers.openai.com/api/docs/guides/streaming-responses) · [Gemini generation](https://ai.google.dev/api/generate-content) · [Claude Messages](https://platform.claude.com/docs/en/build-with-claude/streaming)
+- Configure provider keys and model IDs in the server’s `.env` and restart. The same configured models are available in guest rooms and Clerk-authenticated rooms. The browser picker lists the configured models and Demo. The chosen provider receives the room transcript, current prompt, and the saved workspace files in scope. Demo replies stay local. [OpenAI Responses](https://developers.openai.com/api/docs/guides/streaming-responses) · [Gemini generation](https://ai.google.dev/api/generate-content) · [Claude Messages](https://platform.claude.com/docs/en/build-with-claude/streaming)
 - **Plans** offers Free, Pro, and Studio. Free needs no checkout. Pro and Studio are paid, one-time contributions using hosted Stripe Checkout. All three tiers have the same debugging access in this prototype. Stripe determines the price and available payment methods. The app checks the returned session status on its server. Start with Stripe test keys and test Prices. [Stripe Checkout](https://docs.stripe.com/payments/checkout)
 
 ## Verification

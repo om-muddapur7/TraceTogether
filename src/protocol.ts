@@ -1,4 +1,8 @@
 export type Participant = { id: string; name: string; online: boolean };
+export type InviteRoster = {
+  participants: { name: string; online: boolean; controller: boolean }[];
+  full: boolean;
+};
 export type Message = {
   id: string; role: 'user' | 'assistant'; author: string | null; text: string;
   agent?: Agent;
@@ -6,6 +10,7 @@ export type Message = {
 };
 export type Provider = 'demo' | 'openai' | 'gemini' | 'claude';
 export type LiveProvider = Exclude<Provider, 'demo'>;
+// An empty selection uses every saved file in the workspace.
 export type Agent = { mode: 'debug' | 'build'; provider: Provider; files: string[] };
 export type Model = { id: Provider; name: string; model: string; available: boolean };
 export type ProjectFile = { path: string; text: string; version: number };
@@ -30,7 +35,7 @@ export type Access = { room: string; participantId: string; credential: string }
 export type Action =
   | { type: 'prompt'; text: string; agent?: Agent }
   | { type: 'handoff' }
-  | { type: 'retry' }
+  | { type: 'retry'; agent?: Agent }
   | { type: 'project'; name: string }
   | { type: 'import'; files: { path: string; text: string }[] }
   | { type: 'save'; path: string; text: string; version: number }

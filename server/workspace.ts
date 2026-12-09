@@ -91,7 +91,11 @@ export function projectStore(db: DatabaseSync, transaction: <T>(work: () => T) =
       return row && JSON.parse(row.value as string);
     },
     writeContext(id: string, context: PromptContext) {
-      db.prepare('INSERT INTO prompt_context VALUES (?, ?)').run(id, JSON.stringify(context));
+      db.prepare('INSERT INTO prompt_context VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value')
+        .run(id, JSON.stringify(context));
+    },
+    releaseContextFiles(id: string) {
+      db.prepare("UPDATE prompt_context SET value = json_set(value, '$.files', json('[]')) WHERE id = ?").run(id);
     },
     readMeta(id: string): { agent: Agent; edits: ProposedEdit[] } | undefined {
       const row = readMeta.get(id);
@@ -101,14 +105,14 @@ export function projectStore(db: DatabaseSync, transaction: <T>(work: () => T) =
       db.prepare('INSERT INTO assistant_meta VALUES (?, ?)').run(id, JSON.stringify({ agent, edits }));
     },
     context(room: string, input: unknown, fallback: Agent, models: Model[]): PromptContext {
-      if (input === undefined) return { agent: fallback, files: [] };
-      if (!input || typeof input !== 'object') throw new WorkspaceError('Choose an agent and model.');
-      const { provider, mode, files: paths } = input as Agent;
+      if (input !== undefined && (!input || typeof input !== 'object')) throw new WorkspaceError('Choose an agent and model.');
+      const { provider, mode, files: paths } = (input ?? fallback) as Agent;
       if (!models.some(item => item.id === provider && item.available)) throw new WorkspaceError('That model is unavailable.');
       if ((mode !== 'debug' && mode !== 'build') || !Array.isArray(paths) || paths.length > maxContextFiles ||
           paths.some(path => typeof path !== 'string') || new Set(paths).size !== paths.length) {
         throw new WorkspaceError('Choose a valid agent and up to four workspace files.');
       }
+      if (!paths.length) return { agent: { provider, mode, files: [] }, files: list(room) };
       const files = paths.map(path => getFile(room, path));
       if (files.some(file => !file)) throw new WorkspaceError('One of the attached files is unavailable.');
       const selected = files as ProjectFile[];

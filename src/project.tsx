@@ -238,7 +238,7 @@ export function Project({ storageKey, project = emptyProject, editable, attached
         <button className="file-select" aria-label={`Open ${item.path}`} title={item.path} onClick={() => open(item.path)}>
           <File size={13}/><span>{shortName(item.path)}</span>
         </button>
-        <input type="checkbox" title="Attach saved file to the next prompt" aria-label={`Attach ${item.path}`}
+        <input type="checkbox" title="Limit the next prompt to selected files" aria-label={`Attach ${item.path}`}
           disabled={!attached.includes(item.path) && attached.length >= maxContextFiles}
           checked={attached.includes(item.path)} onChange={() => toggleAttachment(item.path)}/>
       </div>)}

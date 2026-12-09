@@ -62,13 +62,21 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const testKey = 'local-test-key';
-  const provider = createProviderServer((req, res) => {
+  const providerPrompts: string[] = [];
+  const provider = createProviderServer(async (req, res) => {
     if (req.headers.authorization !== `Bearer ${testKey}`) {
       res.writeHead(401).end();
       return;
     }
     if (req.method === 'POST' && req.url === '/v1/responses') {
-      req.resume();
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const input = JSON.parse(Buffer.concat(chunks).toString()).input.at(-1).content as string;
+      providerPrompts.push(input);
+      if (input.startsWith('Reject broad test context.') && input.includes('All saved workspace files')) {
+        res.writeHead(400, { 'content-type': 'application/json' }).end('{"error":{"message":"Mock context limit"}}');
+        return;
+      }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write('event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Server-configured model response."}\n\n');
       res.end('event: response.completed\ndata: {"type":"response.completed"}\n\n');
@@ -122,8 +130,11 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
   const assistants = (page: Page) => page.locator('[data-message="assistant"]:not([data-streaming])');
   const partial = (page: Page) => page.locator('[data-streaming="true"] .message-text');
   const prompt = (page: Page) => page.getByRole('textbox', { name: 'Debugging prompt' });
-  const accessFrom = (page: Page) => page.evaluate(() =>
-    JSON.parse(localStorage.getItem(`tracetogether:demo:${location.pathname.split('/').at(-1)}`)!) as Access);
+  const accessFrom = (page: Page) => page.evaluate(() => {
+    const room = location.pathname.split('/').at(-1);
+    return JSON.parse(sessionStorage.getItem(`tracetogether:seat:demo:${room}`)
+      ?? localStorage.getItem(`tracetogether:demo:${room}`)!) as Access;
+  });
 
   await a.goto(origin);
   await a.getByLabel('Display name').fill('Alex');
@@ -132,11 +143,17 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
   await a.getByRole('button', { name: 'Copy invite' }).click();
   await a.getByRole('button', { name: 'Invite copied' }).waitFor();
   const invite = await a.evaluate(() => navigator.clipboard.readText());
-  assert.equal(invite, a.url());
+  const roomUrl = a.url();
+  assert.equal(invite, roomUrl.replace('/room/', '/invite/'));
   await b.goto(invite);
   await b.getByRole('button', { name: 'Join room' }).waitFor();
+  const waitingRoster = b.getByRole('region', { name: 'Room participants' });
+  const hostBeforeJoin = waitingRoster.getByRole('listitem').filter({ hasText: 'Alex' });
+  await hostBeforeJoin.getByText('Online', { exact: true }).waitFor();
+  await hostBeforeJoin.getByText('Control', { exact: true }).waitFor();
+  await waitingRoster.getByText('One seat is available.').waitFor();
   assert.equal(await b.getByLabel('Display name').inputValue(), '');
-  const joinEndpoint = `${invite.replace('/room/', '/api/rooms/')}/join`;
+  const joinEndpoint = `${roomUrl.replace('/room/', '/api/rooms/')}/join`;
   const missingName = await fetch(joinEndpoint, {
     method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ name: '   ' }),
   });
@@ -146,7 +163,7 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
   assert.equal(await b.getByLabel('Invite link').count(), 0);
   await b.getByLabel('Display name').fill('Blair');
   await b.getByRole('button', { name: 'Continue' }).click();
-  await b.getByLabel('Invite link').fill(invite);
+  await b.getByLabel('Invite link').fill(roomUrl);
   await b.getByRole('button', { name: 'Open link' }).click();
   await b.getByRole('button', { name: 'Join room' }).waitFor();
   assert.equal(await b.getByLabel('Display name').inputValue(), 'Blair');
@@ -156,7 +173,7 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
   await blairPresence.getByText('Online', { exact: true }).waitFor();
   await b.goto('about:blank');
   await blairPresence.getByText('Offline', { exact: true }).waitFor();
-  await b.goto(invite);
+  await b.goto(roomUrl);
   await b.getByRole('status').filter({ hasText: 'Live' }).waitFor();
   await blairPresence.getByText('Online', { exact: true }).waitFor();
   await waitFor(() => prompt(a).isEnabled(), 'the creator prompt box');
@@ -166,6 +183,11 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
     method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Third' }),
   });
   assert.equal(third.status, 409);
+  const fullRoster = await fetch(joinEndpoint.replace(/\/join$/, '/invite')).then(response => response.json());
+  assert.deepEqual(fullRoster, { full: true, participants: [
+    { name: 'Alex', controller: true, online: true },
+    { name: 'Blair', controller: false, online: true },
+  ] });
   t.diagnostic('Create, clipboard invite, isolated join, presence changes, and third-participant rejection passed.');
 
   const rawB = await connectRaw(origin, await accessFrom(b));
@@ -334,8 +356,57 @@ test('two isolated Chromium profiles complete the shared debugging demo', { time
   const publicConfig = await fetch(origin + '/api/config').then(response => response.text());
   assert(!publicConfig.includes(testKey));
   assert(!JSON.stringify([...framesA, ...framesB]).includes(testKey));
+  await b.getByText('All 54 saved files', { exact: true }).waitFor();
+  await b.getByRole('button', { name: 'Open sample-project/src/nested/entry.ts' }).click();
+  await editorB.fill('export const LOCAL_DRAFT = true;');
   await prompt(b).fill('Test this server-configured model.');
   await b.getByRole('button', { name: 'Send prompt' }).click();
   await waitFor(async () => (await assistants(a).last().innerText()).includes('Server-configured model response.'), 'server-configured model response');
-  t.diagnostic('Both guests can select the server-configured model. Its mock response is shared and its key stays server-side.');
+  const wholeWorkspace = providerPrompts[0];
+  assert.match(wholeWorkspace, /"path":"scratch\.ts","text":"const value = 2;"/);
+  assert.match(wholeWorkspace, /"path":"sample-project\/src\/nested\/entry\.ts","text":"export const answer = 42;"/);
+  assert.match(wholeWorkspace, /"path":"sample-project\/src\/file-49\.ts","text":"export const item = 49;"/);
+  assert.doesNotMatch(wholeWorkspace, /LOCAL_DRAFT|SAMPLE_SECRET/);
+  t.diagnostic('The server-configured model received the full saved workspace by default.');
+
+  await prompt(b).fill('Reject broad test context.');
+  await b.getByRole('button', { name: 'Send prompt' }).click();
+  await b.getByRole('alert').filter({ hasText: 'response failed' }).waitFor();
+  const promptCount = await b.locator('[data-message="user"]').count();
+  const responseCount = await assistants(a).count();
+  await b.getByRole('checkbox', { name: 'Attach scratch.ts' }).check();
+  await b.getByRole('button', { name: 'Retry with selected files' }).click();
+  await waitFor(async () => await assistants(a).count() === responseCount + 1, 'response using selected files');
+  assert.equal(await b.locator('[data-message="user"]').count(), promptCount);
+  assert.match(providerPrompts[2], /Selected saved workspace files/);
+  assert.match(providerPrompts[2], /"path":"scratch\.ts","text":"const value = 2;"/);
+  assert.doesNotMatch(providerPrompts[2], /sample-project\/src/);
+  await b.getByRole('button', { name: 'Use all files' }).click();
+  await b.getByText('All 54 saved files', { exact: true }).waitFor();
+  t.diagnostic('Retry can narrow the same prompt to a selection without adding a duplicate message.');
+
+  const sameProfileHost = await profileA.newPage();
+  const sameProfileGuest = await profileA.newPage();
+  await sameProfileHost.goto(origin);
+  await sameProfileHost.getByLabel('Display name').fill('Morgan');
+  await sameProfileHost.getByRole('button', { name: 'Create room' }).click();
+  await sameProfileHost.getByRole('status').filter({ hasText: 'Live' }).waitFor();
+  await sameProfileHost.getByRole('button', { name: 'Copy invite' }).click();
+  await sameProfileHost.getByRole('button', { name: 'Invite copied' }).waitFor();
+  await sameProfileGuest.goto(await sameProfileHost.evaluate(() => navigator.clipboard.readText()));
+  await sameProfileGuest.getByRole('button', { name: 'Resume saved seat' }).waitFor();
+  await sameProfileGuest.getByLabel('Display name').fill('Taylor');
+  await sameProfileGuest.getByRole('button', { name: 'Join room' }).click();
+  await sameProfileGuest.getByRole('status').filter({ hasText: 'Live' }).waitFor();
+  assert.equal(sameProfileGuest.url(), sameProfileHost.url());
+  assert.notEqual((await accessFrom(sameProfileGuest)).participantId, (await accessFrom(sameProfileHost)).participantId);
+  await Promise.all([sameProfileHost.reload(), sameProfileGuest.reload()]);
+  const taylor = sameProfileHost.getByRole('listitem').filter({ hasText: 'Taylor' });
+  await taylor.getByText('Online', { exact: true }).waitFor();
+  const morgan = sameProfileGuest.getByRole('listitem').filter({ hasText: 'Morgan' });
+  await morgan.getByText('Online', { exact: true }).waitFor();
+  await sameProfileGuest.getByText('Taylor (you)', { exact: true }).waitFor();
+  await sameProfileHost.getByText('Morgan (you)', { exact: true }).waitFor();
+  assert(await sameProfileHost.getByRole('button', { name: 'Hand off control' }).isEnabled());
+  t.diagnostic('A copied invite opens a new guest seat in the same browser profile, and each tab keeps its seat after refresh.');
 });
