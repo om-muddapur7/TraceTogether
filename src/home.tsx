@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { ArrowDownRight, ArrowLeftRight, ArrowRight, ArrowUpRight, Braces, Check, FileCode2, FolderOpen, History, MessageSquare, Terminal, Users } from 'lucide-react';
+import { ArrowDownRight, ArrowLeftRight, ArrowRight, ArrowUpRight, Braces, Check, FileCode2, FolderOpen, History, Terminal, Users } from 'lucide-react';
 import { planLimits } from './protocol';
 import './home.css';
 
@@ -13,14 +13,23 @@ const github = 'https://github.com/om-muddapur7';
 const linkedin = 'https://www.linkedin.com/in/om-muddapur-aa56a525b/';
 
 function RoomPreview() {
-  return <figure className="room-preview glass-card">
+  return <figure className="room-preview">
     <figcaption className="preview-top">
-      <span><Braces size={16}/> Example debugging room</span>
+      <span><Braces size={16}/> web-store / debugging room</span>
       <span className="preview-live"><i/> Shared session</span>
     </figcaption>
     <div className="preview-surface">
-      <div className="preview-file"><FolderOpen size={15}/> web-store <span>/</span> <FileCode2 size={15}/> ProductList.tsx</div>
-      <pre aria-label="Example code fix"><code><span className="preview-line"><span>18</span><span><b>const</b> products = <em>data</em>?.products ?? [];</span></span>{'\n'}<span className="preview-line"><span>19</span><span><b>return</b> products.<em>map</em>(renderProduct);</span></span></code></pre>
+      <div className="preview-editor">
+        <div className="preview-tree">
+          <span><FolderOpen size={14}/> web-store</span>
+          <span><FileCode2 size={13}/> ProductList.tsx</span>
+          <span><FileCode2 size={13}/> products.ts</span>
+        </div>
+        <div className="preview-buffer">
+          <div className="preview-file"><FileCode2 size={15}/> ProductList.tsx</div>
+          <pre aria-label="Example code fix"><code><span className="preview-line"><span>17</span><span><b>function</b> ProductList({'{ data }'}) {'{'}</span></span>{'\n'}<span className="preview-line"><span>18</span><span><b>const</b> products = <em>data</em>?.products ?? [];</span></span>{'\n'}<span className="preview-line"><span>19</span><span><b>return</b> products.<em>map</em>(renderProduct);</span></span>{'\n'}<span className="preview-line"><span>20</span><span>{'}'}</span></span></code></pre>
+        </div>
+      </div>
       <div className="preview-reply">
         <span className="preview-agent-icon"><Terminal size={16}/></span>
         <div><strong>Debug agent</strong><p>The first render runs before the data arrives. Default to an empty list before calling <code>map</code>.</p></div>
@@ -29,7 +38,7 @@ function RoomPreview() {
     <div className="preview-people">
       <span><span className="preview-avatar">A</span><span>Alex <small>In control</small></span></span>
       <ArrowLeftRight size={16} aria-hidden="true"/>
-      <span><span className="preview-avatar preview-avatar-peer">S</span><span>Sam <small>Online</small></span></span>
+      <span><span className="preview-avatar">S</span><span>Sam <small>Online</small></span></span>
     </div>
   </figure>;
 }
@@ -37,32 +46,32 @@ function RoomPreview() {
 function Features() {
   return <section className="home-section" id="about" aria-labelledby="about-title">
     <header className="section-intro">
-      <h2 id="about-title">One room for the whole fix.</h2>
+      <h2 id="about-title">Inside the workspace</h2>
       <p>Bring your project and a teammate. Keep the conversation, code, and proposed fixes in the same workspace.</p>
     </header>
     <div className="feature-grid">
-      <article className="glass-card feature-card" id="models">
+      <article className="feature-card" id="models">
         <span className="feature-icon"><Terminal size={20}/></span>
         <h3>Choose your AI model</h3>
         <p>Connect an eligible ChatGPT account in a supported local room, or choose OpenAI API, Gemini, or Claude when the server is configured. Demo works without a key.</p>
       </article>
-      <article className="glass-card feature-card">
+      <article className="feature-card">
         <span className="feature-icon"><Users size={20}/></span>
         <h3>Debug and build together</h3>
         <p>Invite a teammate, see who's online, and follow the same live response. Switch between Debug and Build, then hand off control when it's their turn.</p>
       </article>
-      <article className="glass-card feature-card">
+      <article className="feature-card">
         <span className="feature-icon"><FolderOpen size={20}/></span>
         <h3>Import files or a folder</h3>
         <p>Open individual files or bring in a whole project folder. Include all saved files in a prompt or narrow the context to the files you select.</p>
       </article>
-      <article className="glass-card feature-card">
+      <article className="feature-card">
         <span className="feature-icon"><History size={20}/></span>
         <h3>Save, review, and export</h3>
         <p>Review proposed edits before applying them, save changes to the shared workspace, restore earlier versions, and export the project as a ZIP.</p>
       </article>
     </div>
-    <article className="usage-band glass-card" aria-labelledby="usage-title">
+    <article className="usage-band" aria-labelledby="usage-title">
       <div>
         <h3 id="usage-title">Take turns. Keep your own limits.</h3>
         <p>Aim for a 50/50 workload by handing off control. When you choose a ChatGPT plan model, each request uses the controller’s own allowance. Adjust your app cap and check when it resets in your ChatGPT account.</p>
@@ -77,13 +86,13 @@ function Features() {
   </section>;
 }
 
-export function Home({ entry, onPlans }: { entry: ReactNode; onPlans: () => void }) {
+export function Home({ entry, onPlans }: { entry: ReactNode; onPlans: (plan: "pro" | "studio") => void }) {
   return <>
     <main className="home-main" id="home">
       <section className="home-hero" aria-labelledby="home-title">
         <div className="home-lead">
-          <h1 id="home-title">Debug together.<br/><span>Build together.</span></h1>
-          <p>TraceTogether is a shared coding workspace for two developers. Import a project, talk through a bug with AI, and hand off control without losing context.</p>
+          <h1 id="home-title">Two developers.<br/><em>One workspace.</em></h1>
+          <p>Bring a teammate, your code, and an AI agent into the same room. Trace the bug together and ship the fix.</p>
           {entry}
         </div>
         <RoomPreview/>
@@ -95,20 +104,18 @@ export function Home({ entry, onPlans }: { entry: ReactNode; onPlans: () => void
       <Features/>
       <section className="home-section home-plans" id="plans" aria-labelledby="home-plans-title">
         <header className="section-intro">
-          <h2 id="home-plans-title">Plans for your rooms.</h2>
+          <h2 id="home-plans-title">Room plans</h2>
           <p>The room owner’s TraceTogether plan sets the request limit for both seats. Your model provider’s usage limits also apply.</p>
         </header>
         <div className="home-plan-grid">
-          {plans.map(plan => <article key={plan.id} className={`glass-card home-tier home-tier-${plan.id}`}>
+          {plans.map(plan => <article key={plan.id} className="home-tier">
             <h3>{plan.name}</h3>
             <div className="tier-limit"><strong>{planLimits[plan.id]}</strong><span>AI requests per room</span></div>
             <p>{plan.use}</p>
             <div className="tier-price"><Check size={15}/>{plan.id === 'free' ? 'No checkout required' : plan.price}</div>
+            {plan.id === 'free' ? <a className="secondary" href="#create-room">Start free <ArrowRight size={15}/></a>
+              : <button className="primary" aria-label={`Subscribe to ${plan.name}`} onClick={() => onPlans(plan.id)}>Subscribe <ArrowRight size={15}/></button>}
           </article>)}
-        </div>
-        <div className="home-plan-actions">
-          <a className="primary" href="#create-room">Start with Free <ArrowRight size={15}/></a>
-          <button className="secondary" onClick={onPlans}>View upgrade options</button>
         </div>
       </section>
     </main>

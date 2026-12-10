@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Reac
 import { createRoot } from 'react-dom/client';
 import { ClerkProvider, SignInButton, UserButton, useAuth } from '@clerk/react';
 import {
-  Activity, ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUp, Check, ChevronRight, CircleAlert,
+  ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUp, Check, ChevronRight, CircleAlert,
   CodeXml, CreditCard, FileDiff, House, Link2, MessageSquare, Moon, Plug, Plus, SlidersHorizontal, Sun, Terminal, X,
 } from 'lucide-react';
 import { maxPrompt, planLimits, type Access, type Action, type Agent, type ChatGPTStatus, type Config, type InviteRoster, type Message, type Plan, type ProjectFile, type ProposedEdit, type Provider, type RoomState, type ServerEvent, type Tier } from './protocol';
@@ -58,7 +58,7 @@ function rememberAccess(access: Access, identity: string) {
 
 function Brand() {
   return <a className="brand" href="/" aria-label="TraceTogether home">
-    <span className="brand-mark"><Activity size={21} strokeWidth={2.5}/></span>
+    <img className="brand-mark" src="/tracetogether.svg" alt=""/>
     <span>Trace<span className="brand-accent">Together</span></span>
   </a>;
 }
@@ -84,7 +84,7 @@ function Topbar({ account, home = false, aiConnected = false, showPlans, showAI 
     <div className="topbar-inner">
       <Brand/>
       {home && <nav className="home-nav" aria-label="Main navigation">
-        <a href="/" aria-current="page">Home</a><a href="#about">About</a><a href="#models">Models</a><a href="#plans">Plans</a>
+        <a href="#home">Home</a><a href="#about">Features</a><a href="#models">Models</a><a href="#plans">Plans</a>
       </nav>}
       <div className="topbar-right">
         {!home && <a className="text-button navbar-home" href="/" aria-label="Home"><House size={16}/><span>Home</span></a>}
@@ -101,7 +101,7 @@ function ErrorBanner({ children }: { children: ReactNode }) {
   return <div role="alert" className="error-banner"><CircleAlert size={17}/><span>{children}</span></div>;
 }
 
-function Plans({ config, getToken, close }: { config: Config; getToken: GetToken; close: () => void }) {
+function Plans({ config, getToken, close, selected }: { selected?: Plan; config: Config; getToken: GetToken; close: () => void }) {
   const query = new URLSearchParams(location.search);
   const [message, setMessage] = useState(query.get('plans') === 'cancel' ? 'Checkout was canceled.' : '');
   const [pending, setPending] = useState<Plan>();
@@ -134,13 +134,13 @@ function Plans({ config, getToken, close }: { config: Config; getToken: GetToken
     <p>The room owner’s plan sets its maximum AI request allowance.</p>
     {message && <p role="status" className="checkout-feedback">{message}</p>}
     <div className="plan-grid">
-      {plans.map(plan => <article className="plan" key={plan.id}>
-        <h3>{plan.name}</h3><strong>{planLimits[plan.id]} AI requests per room</strong><p>{plan.price}</p>
+      {plans.map(plan => <article className="plan" data-selected={selected === plan.id || undefined} key={plan.id}>
+        <div><h3>{plan.name}</h3><p>{plan.price}</p></div><strong>{planLimits[plan.id]} AI requests per room</strong>
         {plan.id === 'free'
           ? <button className="secondary" onClick={close}>Use Free</button>
           : config.checkout[plan.id]
             ? <button className="primary" disabled={Boolean(pending)} onClick={() => checkout(plan.id)}>
-              {pending === plan.id ? 'Opening…' : 'Open checkout'}
+              {pending === plan.id ? 'Opening…' : 'Subscribe'}
             </button>
             : <button className="secondary" disabled>Checkout unavailable</button>}
       </article>)}
@@ -178,7 +178,7 @@ function InviteParticipants({ room, getToken }: { room: string; getToken: GetTok
         <span className="avatar" aria-hidden="true">{person.name.charAt(0).toUpperCase()}</span>
         <span className="invite-person-name">{person.name}</span>
         {person.controller && <span className="control-badge">Control</span>}
-        <span className="person-status"><i className={`presence ${person.online ? 'online' : ''}`}/>{person.online ? 'Online' : 'Offline'}</span>
+        <span className="person-status" title={person ? undefined : "Waiting for teammate"}><i className={`presence ${person.online ? 'online' : ''}`}/>{person.online ? 'Online' : 'Offline'}</span>
       </li>)}</ul>
       <p>{roster.full ? 'Both seats are taken.' : 'One seat is available.'}</p>
     </> : <p role={error ? 'alert' : 'status'}>{error || 'Loading participants…'}</p>}
@@ -187,7 +187,7 @@ function InviteParticipants({ room, getToken }: { room: string; getToken: GetTok
 
 function Entry({ room, submit, signIn, getToken, resume, accountAlreadyJoined, onPlans }: {
   room: string; submit: (name: string) => Promise<void>; signIn?: ReactNode; getToken: GetToken;
-  resume?: () => void; accountAlreadyJoined: boolean; onPlans: () => void;
+  resume?: () => void; accountAlreadyJoined: boolean; onPlans: (plan: Plan) => void;
 }) {
   const [name, setName] = useState(() => room ? sessionStorage.getItem(inviteNameKey(room)) ?? '' : '');
   const [invite, setInvite] = useState('');
@@ -222,7 +222,7 @@ function Entry({ room, submit, signIn, getToken, resume, accountAlreadyJoined, o
       location.assign(`/invite/${match[1]}`);
     } catch { setError('Paste a TraceTogether invite link from this server.'); }
   }
-  const panel = <div className={room ? 'hero-copy' : 'home-entry glass-card'} id={room ? 'room-entry' : 'create-room'}>
+  const panel = <div className={room ? 'hero-copy' : 'home-entry'} id={room ? 'room-entry' : 'create-room'}>
         {room ? <h1>Join a room</h1> : <h2>{showInvite ? 'Join a room' : 'Create a room'}</h2>}
         {(room || showInvite || signIn) && <p className="hero-description">{showInvite && nameConfirmed
           ? `Paste the invite link to continue as ${name.trim()}.` : 'Choose how your teammate will see you in the room.'}</p>}
@@ -437,7 +437,9 @@ function RoomView({ access, getToken, config, account, showPlans }: {
     }
   }, [lastMessage, access.participantId]);
   useEffect(() => {
-    if (followScroll.current && transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
+    if (followScroll.current && transcript.current && (state?.messages.length || state?.partial)) {
+      transcript.current.scrollTop = transcript.current.scrollHeight;
+    }
   }, [state]);
   async function copyInvite() {
     try {
@@ -476,7 +478,7 @@ function RoomView({ access, getToken, config, account, showPlans }: {
           <span className={`avatar ${person ? '' : 'empty-avatar'}`}>{person ? person.name.charAt(0).toUpperCase() : <Plus size={13}/>}</span>
           <span className="person-info">
             <span className="person-name" title={person?.name}>{person?.name ?? 'Open seat'}{person && index === 0 && <small> (you)</small>}</span>
-            <span className="person-status"><i className={`presence ${live && person?.online ? 'online' : ''}`}/>
+            <span className="person-status" title={person ? undefined : "Waiting for teammate"}><i className={`presence ${live && person?.online ? 'online' : ''}`}/>
               {person ? !live ? 'Checking connection' : person.online ? 'Online' : 'Offline' : 'Waiting for teammate'}
             </span>
           </span>
@@ -502,10 +504,24 @@ function RoomView({ access, getToken, config, account, showPlans }: {
       <section className="chat" aria-label="Shared conversation">
         <div className="chat-header"><div><MessageSquare size={16}/> Agent</div>
           <div className="chat-header-actions">
+            <span className={`status ${live ? 'online' : ''}`} role="status"><i/>{live ? 'Live' : connection === 'connecting' ? 'Connecting' : connection === 'reconnecting' ? 'Reconnecting' : 'Disconnected'}</span>
             <button className="icon-button" aria-label="Context and limits" title="Context and limits" disabled={!state}
               onClick={() => setShowContext(true)}><SlidersHorizontal size={16}/></button>
-            <span className={`status ${live ? 'online' : ''}`} role="status"><i/>{live ? 'Live' : connection === 'connecting' ? 'Connecting' : connection === 'reconnecting' ? 'Reconnecting' : 'Disconnected'}</span>
           </div>
+        </div>
+        <div className="agent-controls">
+          <div><label htmlFor="agent-mode">Mode</label><select id="agent-mode" value={mode} onChange={event => setMode(event.target.value as Agent['mode'])}>
+            <option value="debug">Debug</option><option value="build">Build</option>
+          </select></div>
+          <div><label htmlFor="agent-model">Model</label><select id="agent-model" value={selection} onChange={event => setSelection(event.target.value)}>
+            {!availableSelection && <option value={selection} disabled>ChatGPT plan · reconnect to use</option>}
+            {config.models.filter(item => item.available).map(item => <option key={item.id} value={item.id}>
+              {providerNames[item.id]}{item.id === 'demo' ? '' : ` · ${item.model}`}
+            </option>)}
+            {chatgpt.models.length > 0 && <optgroup label="Your ChatGPT plan">
+              {chatgpt.models.map(item => <option key={item.id} value={`chatgpt:${item.id}`}>ChatGPT plan · {item.name}</option>)}
+            </optgroup>}
+          </select></div>
         </div>
         <div className="transcript" ref={transcript} onScroll={() => {
           const area = transcript.current!;
@@ -531,20 +547,6 @@ function RoomView({ access, getToken, config, account, showPlans }: {
               {attached.length ? 'Retry with selected files' : 'Retry with current settings'}
             </button>
           </div>}
-          <div className="agent-controls">
-            <div><label htmlFor="agent-mode">Mode</label><select id="agent-mode" value={mode} onChange={event => setMode(event.target.value as Agent['mode'])}>
-              <option value="debug">Debug</option><option value="build">Build</option>
-            </select></div>
-            <div><label htmlFor="agent-model">Model</label><select id="agent-model" value={selection} onChange={event => setSelection(event.target.value)}>
-              {!availableSelection && <option value={selection} disabled>ChatGPT plan · reconnect to use</option>}
-              {config.models.filter(item => item.available).map(item => <option key={item.id} value={item.id}>
-                {providerNames[item.id]}{item.id === 'demo' ? '' : ` · ${item.model}`}
-              </option>)}
-              {chatgpt.models.length > 0 && <optgroup label="Your ChatGPT plan">
-                {chatgpt.models.map(item => <option key={item.id} value={`chatgpt:${item.id}`}>ChatGPT plan · {item.name}</option>)}
-              </optgroup>}
-            </select></div>
-          </div>
           {chatgpt.models.length > 0 && <div className="chatgpt-connection">
             {chatgptSelected && availableSelection && inControl
               ? 'This request uses your ChatGPT plan and includes the shared chat and workspace files in scope.'
@@ -586,6 +588,7 @@ function Shell({ config, getToken, identity, signIn, account }: {
 }) {
   const [route, setRoute] = useState(roomRoute);
   const [access, setAccess] = useState(() => route.invite ? null : storedAccess(route.room, identity));
+  const [selectedPlan, setSelectedPlan] = useState<Plan>();
   const [showPlans, setShowPlans] = useState(() => new URLSearchParams(location.search).has('plans'));
   const [showAI, setShowAI] = useState(false);
   useEffect(() => {
@@ -619,10 +622,10 @@ function Shell({ config, getToken, identity, signIn, account }: {
         {showAI && <ConnectAI config={config} close={() => setShowAI(false)} entryTarget={home ? '#create-room' : '#room-entry'}/>}
         <Entry key={route.room} room={route.room} submit={enter} signIn={signIn} getToken={getToken}
         resume={savedSeat ? () => activateSeat(savedSeat) : undefined} accountAlreadyJoined={Boolean(savedSeat && config.clerkKey)}
-        onPlans={() => setShowPlans(true)}/>
+        onPlans={plan => { setSelectedPlan(plan); setShowPlans(true); }}/>
       </>}
-    {showPlans && <Plans config={config} getToken={getToken} close={() => {
-      setShowPlans(false);
+    {showPlans && <Plans selected={selectedPlan} config={config} getToken={getToken} close={() => {
+      setSelectedPlan(undefined); setShowPlans(false);
       if (location.search) history.replaceState(null, '', location.pathname);
     }}/>}
   </div>;

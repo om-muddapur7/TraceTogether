@@ -313,13 +313,14 @@ export function Project({
         onClick={() => void downloadProject()}><Download size={14}/> {exporting ? 'Exporting…' : 'Export project ZIP'}</button></div>
     </aside>
     <section className="editor-panel" aria-label="Project editor">
-      {tabs.length > 0 && <div className="file-tabs" aria-label="Open files">
+      <div className="file-tabs" aria-label="Open files">
+        {tabs.length === 0 && <span className="editor-strip-label">Editor</span>}
         {tabs.map(path => <div className={`file-tab ${selected === path ? 'selected' : ''}`} key={path}>
           <button aria-pressed={selected === path} onClick={() => open(path)} title={path}><File size={13}/>{shortName(path)}
             {drafts[path] && <span className="unsaved-dot"/>}</button>
           <button aria-label={`Close ${path}`} onClick={() => closeTab(path)}><X size={13}/></button>
         </div>)}
-      </div>}
+      </div>
       {file ? <>
         <div className="editor-toolbar">
           <span>{file.path.split('/').map((piece, index) => <span key={index}>{index > 0 && <ChevronRight size={12}/>} {piece}</span>)}</span>
