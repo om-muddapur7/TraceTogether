@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ClerkProvider, PricingTable, SignInButton, UserButton, useAuth } from '@clerk/react';
+import { ClerkProvider, SignInButton, UserButton, useAuth } from '@clerk/react';
+import { CheckoutButton, usePlans } from '@clerk/react/experimental';
 import {
   ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUp, Check, ChevronRight, CircleAlert,
   CodeXml, CreditCard, FileDiff, House, Link2, MessageSquare, Moon, Plug, Plus, SlidersHorizontal, Sun, Terminal, X,
@@ -8,7 +9,7 @@ import {
 import { maxPrompt, planLimits, type Access, type Action, type Agent, type ChatGPTStatus, type Config, type InviteRoster, type Message, type Plan, type ProjectFile, type ProposedEdit, type Provider, type RoomState, type ServerEvent, type Tier } from './protocol';
 import { Project } from './project';
 import { ContextControls } from './workspace-tools';
-import { Home, PlanBenefits, SharedPlanFeatures, plans } from './home';
+import { Home, PlanCard, plans } from './home';
 import { chatgptUsage, ConnectAI } from './connect-ai';
 import './style.css';
 
@@ -134,20 +135,63 @@ function Plans({ config, getToken, close, selected }: { selected?: Plan; config:
     <p>The room owner’s plan sets its maximum AI request allowance.</p>
     {message && <p role="status" className="checkout-feedback">{message}</p>}
     <div className="plan-grid">
-      {plans.map(plan => <article className="plan" data-selected={selected === plan.id || undefined} key={plan.id}>
-        <div><h3>{plan.name}</h3><p>{plan.id === 'free' ? plan.price : 'One-time upgrade'}</p></div><strong>{planLimits[plan.id]} AI requests per room</strong>
-        <p>{plan.benefit}</p>
-        {plan.id === 'free'
-          ? <button className="secondary" onClick={close}>Use Free</button>
-          : config.checkout[plan.id]
-            ? <button className="primary" disabled={Boolean(pending)} onClick={() => checkout(plan.id)}>
-              {pending === plan.id ? 'Opening…' : 'Subscribe'}
-            </button>
-            : <button className="secondary" disabled>Checkout unavailable</button>}
-      </article>)}
+      {plans.map(plan => <div className="legacy-plan-card" data-selected={selected === plan.id || undefined} key={plan.id}>
+        <PlanCard plan={plan} price={plan.id === 'free' ? plan.price : 'One-time upgrade'}
+          action={plan.id === 'free'
+            ? <button className="secondary" onClick={close}>Use Free</button>
+            : config.checkout[plan.id]
+              ? <button className="primary" disabled={Boolean(pending)} onClick={() => checkout(plan.id)}>
+                {pending === plan.id ? 'Opening…' : 'Subscribe'}
+              </button>
+              : <button className="secondary" disabled>Checkout unavailable</button>}/>
+      </div>)}
     </div>
-    <SharedPlanFeatures/>
   </dialog>;
+}
+
+function ClerkPlanCards({ returnUrl, onFree }: { returnUrl: string; onFree?: () => void }) {
+  const { isSignedIn, has } = useAuth();
+  const { data, isLoading, isError } = usePlans({ for: 'user' });
+  const [cycle, setCycle] = useState<'month' | 'annual'>('month');
+  const visible = data?.filter(item => item.publiclyVisible) ?? [];
+  const hasAnnual = visible.some(item => item.annualFee && !item.isDefault);
+  if (isLoading) return <p role="status">Loading plans from Clerk…</p>;
+  return <>
+    {isError && <ErrorBanner>Could not load prices from Clerk. Refresh to try again.</ErrorBanner>}
+    {hasAnnual && <label className="billing-cycle">Billing cycle <select value={cycle}
+      onChange={event => setCycle(event.target.value === 'annual' ? 'annual' : 'month')}>
+      <option value="month">Monthly</option><option value="annual">Yearly</option>
+    </select></label>}
+    <div className="home-plan-grid">
+      {plans.map(plan => {
+        const item = visible.find(candidate => plan.id === 'free' ? candidate.isDefault : candidate.slug === plan.id);
+        const period = cycle === 'annual' && item?.annualFee ? 'annual' : 'month';
+        const fee = period === 'annual' ? item?.annualFee : item?.fee;
+        const price = plan.id === 'free' ? 'Free' : fee
+          ? <>{fee.currency} {fee.amountFormatted} <small>/ {period === 'annual' ? 'year' : 'month'}</small></>
+          : 'Price unavailable';
+        const subscribe = <button className="primary" aria-label={`Subscribe to ${plan.name}`}>Subscribe</button>;
+        let action: ReactNode;
+        if (plan.id === 'free') {
+          action = onFree ? <button className="secondary" onClick={onFree}>Use Free</button>
+            : <a className="secondary" href="#create-room">Start free</a>;
+        } else if (!item || !fee) {
+          action = <button className="secondary" disabled>Checkout unavailable</button>;
+        } else if (isSignedIn && has?.({ plan: `user:${plan.id}` })) {
+          action = <button className="secondary" disabled>Current plan</button>;
+        } else if (isSignedIn) {
+          action = <CheckoutButton for="user" planId={item.id} planPeriod={period}
+            newSubscriptionRedirectUrl={returnUrl}>{subscribe}</CheckoutButton>;
+        } else {
+          const billingUrl = onFree ? `${location.pathname}?plans=billing` : returnUrl;
+          action = <SignInButton mode="modal" forceRedirectUrl={billingUrl} signUpForceRedirectUrl={billingUrl}>
+            {subscribe}
+          </SignInButton>;
+        }
+        return <PlanCard key={plan.id} plan={plan} price={price} action={action}/>;
+      })}
+    </div>
+  </>;
 }
 
 function InviteParticipants({ room, getToken }: { room: string; getToken: GetToken }) {
@@ -617,29 +661,24 @@ function Shell({ config, getToken, identity, signIn, account }: {
   const inRoom = Boolean(access && !signIn);
   const home = !route.room && !inRoom;
   const savedSeat = route.invite && !signIn ? storedAccess(route.room, identity) : null;
-  const pricing = config.clerkBilling && <PricingTable
-    for="user" ctaPosition="bottom" newSubscriptionRedirectUrl={route.room ? location.pathname : '/#plans'}
-    appearance={{ variables: { colorPrimary: '#315a42' } }}
-    fallback={<p role="status">Loading plans from Clerk…</p>}/>;
+  const billingReturn = route.room ? location.pathname : '/#plans';
+  const closeBilling = () => {
+    setShowPlans(false);
+    history.replaceState(null, '', billingReturn);
+  };
+  const pricing = config.clerkBilling && <ClerkPlanCards returnUrl={billingReturn}/>;
   if (config.clerkBilling && showPlans) {
-    const billingUrl = `${location.pathname}?plans=billing`;
     return <main className="billing-page">
       <div className="billing-page-header">
         <Brand/>
         <div className="billing-page-actions">
-          <button className="secondary" onClick={() => {
-            setShowPlans(false);
-            history.replaceState(null, '', route.room ? location.pathname : '/#plans');
-          }}>Back to {route.room ? 'room' : 'home'}</button>
+          <button className="secondary" onClick={closeBilling}>Back to {route.room ? 'room' : 'home'}</button>
           {account && <div className="navbar-account">{account}</div>}
         </div>
       </div>
       <h1>TraceTogether plans</h1>
       <p>The room owner’s plan sets the shared allowance for AI requests.</p>
-      {signIn ? <SignInButton mode="modal" forceRedirectUrl={billingUrl} signUpForceRedirectUrl={billingUrl}>
-        <button className="primary">Sign in to view plans</button>
-      </SignInButton> : pricing}
-      <PlanBenefits/>
+      <ClerkPlanCards returnUrl={billingReturn} onFree={closeBilling}/>
     </main>;
   }
   return <div className={inRoom ? 'app-shell room-shell' : home ? 'app-shell home-shell' : 'app-shell'}>

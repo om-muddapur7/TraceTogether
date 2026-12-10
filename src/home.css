@@ -125,12 +125,7 @@
 .home-plan-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .home-tier { display: flex; flex-direction: column; padding: clamp(18px, 2.7vw, 28px); border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
 .home-tier h3 { font-size: 16px; font-weight: 650; }
-.tier-limit { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin-top: 13px; }
-.tier-limit strong { font-size: clamp(31px, 4vw, 52px); letter-spacing: -.06em; font-variant-numeric: tabular-nums; line-height: 1; }
-.tier-limit span, .home-tier p { color: var(--muted); font-size: 13px; }
 .home-tier p { margin-top: 12px; padding-bottom: 14px; line-height: 1.5; }
-.tier-price { display: flex; align-items: center; gap: 7px; border-top: 1px solid var(--line); margin-top: auto; padding-top: 11px; font-size: 12px; }
-.tier-price svg { color: var(--muted); }
 .home-plan-actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 17px; }
 .home-plan-actions > * { min-height: 38px; border-radius: 9px; padding-inline: 13px; }
 .home-footer { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 19px; margin-top: clamp(66px, 8vw, 114px); padding: 26px 0 38px; border-top: 1px solid var(--line); }
@@ -185,7 +180,6 @@
 .home-plan-grid { gap: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .home-tier { border: 0; border-radius: 0; }
 .home-tier + .home-tier { border-left: 1px solid var(--line); }
-.tier-limit strong { font-family: Georgia, serif; font-weight: normal; }
 @media (min-width: 701px) {
   .section-intro { display: grid; grid-template-columns: 1fr 1fr; align-items: end; gap: 8%; max-width: none; margin-bottom: 32px; }
   .section-intro p { margin: 0; }
@@ -213,20 +207,17 @@
 .home-plans .home-plan-grid { gap: 16px; border: 0; overflow: visible; }
 .home-plans .home-tier { border: 1px solid var(--line); border-radius: 14px; padding: clamp(20px, 3vw, 34px); }
 .home-plans .home-tier:nth-child(2) { border-color: var(--positive); }
-.home-tier > :is(button,a) { margin-top: 20px; justify-content: center; }
 
-.plan-benefits, .shared-plan-features { margin-top: 24px; }
-.plan-benefits h3, .shared-plan-features h3 { font-size: 15px; }
-.plan-benefit-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  margin-top: 10px;
-}
-.plan-benefit-grid article { padding: 14px; border: 1px solid var(--line); border-radius: 8px; }
-.plan-benefit-grid h4 { margin: 0 0 6px; font-size: 13px; }
-.plan-benefit-grid p { margin-top: 6px; color: var(--muted); line-height: 1.5; }
-.shared-plan-features ul { display: grid; gap: 8px; list-style: none; margin: 10px 0 0; padding: 0; }
-.shared-plan-features li { display: flex; align-items: start; gap: 8px; color: var(--muted); }
-.shared-plan-features svg { color: var(--positive); }
-@media (max-width: 560px) { .plan-benefit-grid { grid-template-columns: 1fr; } }
+
+.plan-card-price { margin-top: 10px; font-size: clamp(21px, 2.4vw, 32px); font-weight: 650; letter-spacing: -.025em; }
+.plan-card-price small { color: var(--muted); font-size: 12px; font-weight: 400; letter-spacing: 0; }
+.plan-feature-list { display: grid; gap: 10px; list-style: none; margin: 0 0 24px; padding: 0; font-size: 13px; }
+.plan-feature-list li { display: flex; align-items: flex-start; gap: 8px; line-height: 1.4; }
+.plan-feature-list svg { margin-top: 1px; color: var(--positive); }
+.plan-card-action { margin-top: auto; display: grid; }
+.plan-card-action > :is(button, a) { justify-content: center; }
+.billing-cycle { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-bottom: 12px; }
+.billing-page .home-plan-grid { gap: 12px; border: 0; overflow: visible; }
+.billing-page .home-tier, .legacy-plan-card .home-tier { height: 100%; border: 1px solid var(--line); border-radius: 12px; }
+.legacy-plan-card[data-selected] .home-tier { border-color: var(--accent); }
+@media (max-width: 650px) { .home-plan-grid { grid-template-columns: 1fr; } }
