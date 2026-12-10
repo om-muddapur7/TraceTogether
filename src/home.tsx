@@ -5,8 +5,8 @@ import './home.css';
 
 export const plans = [
   { id: 'free', name: 'Free', price: 'Free', use: 'For a debugging session or a quick fix.' },
-  { id: 'pro', name: 'Pro', price: 'One-time upgrade', use: 'For longer sessions with more follow-ups.' },
-  { id: 'studio', name: 'Studio', price: 'One-time upgrade', use: 'For pair work that spans a larger project.' },
+  { id: 'pro', name: 'Pro', price: 'Paid plan', use: 'For longer sessions with more follow-ups.' },
+  { id: 'studio', name: 'Studio', price: 'Paid plan', use: 'For pair work that spans a larger project.' },
 ] as const;
 
 const github = 'https://github.com/om-muddapur7';
@@ -86,7 +86,7 @@ function Features() {
   </section>;
 }
 
-export function Home({ entry, onPlans }: { entry: ReactNode; onPlans: (plan: "pro" | "studio") => void }) {
+export function Home({ entry, onPlans, pricing }: { entry: ReactNode; pricing?: ReactNode; onPlans: (plan: "pro" | "studio") => void }) {
   return <>
     <main className="home-main" id="home">
       <section className="home-hero" aria-labelledby="home-title">
@@ -107,7 +107,7 @@ export function Home({ entry, onPlans }: { entry: ReactNode; onPlans: (plan: "pr
           <h2 id="home-plans-title">Room plans</h2>
           <p>The room owner’s TraceTogether plan sets the request limit for both seats. Your model provider’s usage limits also apply.</p>
         </header>
-        <div className="home-plan-grid">
+        {pricing || <div className="home-plan-grid">
           {plans.map(plan => <article key={plan.id} className="home-tier">
             <h3>{plan.name}</h3>
             <div className="tier-limit"><strong>{planLimits[plan.id]}</strong><span>AI requests per room</span></div>
@@ -116,7 +116,7 @@ export function Home({ entry, onPlans }: { entry: ReactNode; onPlans: (plan: "pr
             {plan.id === 'free' ? <a className="secondary" href="#create-room">Start free <ArrowRight size={15}/></a>
               : <button className="primary" aria-label={`Subscribe to ${plan.name}`} onClick={() => onPlans(plan.id)}>Subscribe <ArrowRight size={15}/></button>}
           </article>)}
-        </div>
+        </div>}
       </section>
     </main>
     <footer className="home-footer" id="creator">

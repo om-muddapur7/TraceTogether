@@ -22,6 +22,21 @@ test('paid upgrades increase the room ceiling and count existing use', () => {
   } finally { db.close(); }
 });
 
+test('Clerk plan changes adjust the ceiling while retaining usage and previous purchases', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec("CREATE TABLE rooms(id TEXT PRIMARY KEY); CREATE TABLE messages(id TEXT PRIMARY KEY, room TEXT, role TEXT); INSERT INTO rooms VALUES ('room');");
+    const store = entitlementStore(db);
+    store.grant('owner', 'pro');
+    store.consume('room');
+    store.setLimit('room', 250);
+    assert.deepEqual(store.usage('room', 'owner', 'studio'),
+      { tier: 'studio', used: 1, ceiling: 500, limit: 250, customized: true });
+    assert.deepEqual(store.usage('room', 'owner', 'free'),
+      { tier: 'pro', used: 1, ceiling: 150, limit: 150, customized: true });
+  } finally { db.close(); }
+});
+
 test('a Checkout receipt grants only the verified plan and price', () => {
   const prices = { pro: 'pro_price', studio: 'studio_price' };
   const data = {

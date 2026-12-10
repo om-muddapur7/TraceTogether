@@ -29,8 +29,9 @@ export function entitlementStore(db: DatabaseSync) {
   return {
     tierFor,
     grant(account: string, plan: Plan) { increase.run(account, ranks.indexOf(plan)); },
-    usage(room: string, account: string | null): RoomUsage {
-      const tier = tierFor(account);
+    usage(room: string, account: string | null, subscription: Tier = 'free'): RoomUsage {
+      const purchased = tierFor(account);
+      const tier = ranks.indexOf(subscription) > ranks.indexOf(purchased) ? subscription : purchased;
       const row = read.get(room);
       const ceiling = planLimits[tier];
       return { tier, used: Number(row?.used ?? 0), ceiling, customized: row?.custom_limit != null,

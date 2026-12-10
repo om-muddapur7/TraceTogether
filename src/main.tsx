@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ClerkProvider, SignInButton, UserButton, useAuth } from '@clerk/react';
+import { ClerkProvider, PricingTable, SignInButton, UserButton, useAuth } from '@clerk/react';
 import {
   ArrowDownLeft, ArrowLeftRight, ArrowRight, ArrowUp, Check, ChevronRight, CircleAlert,
   CodeXml, CreditCard, FileDiff, House, Link2, MessageSquare, Moon, Plug, Plus, SlidersHorizontal, Sun, Terminal, X,
@@ -89,10 +89,10 @@ function Topbar({ account, home = false, aiConnected = false, showPlans, showAI 
       <div className="topbar-right">
         {!home && <a className="text-button navbar-home" href="/" aria-label="Home"><House size={16}/><span>Home</span></a>}
         {!home && <button className="text-button plans-button" aria-label="Plans" title="Plans" onClick={showPlans}><CreditCard size={16}/><span>Plans</span></button>}
-        <button className="secondary connect-ai-button" onClick={showAI}>
-          <Plug size={15}/> Connect AI{aiConnected && <i aria-hidden="true"/>}
+        <button className="secondary connect-ai-button" aria-label="Connect AI" onClick={showAI}>
+          <Plug size={15}/><span>Connect AI</span>{aiConnected && <i aria-hidden="true"/>}
         </button>
-        <ThemeToggle/>{account}
+        <ThemeToggle/>{account && <div className="navbar-account">{account}</div>}
       </div>
     </div>
   </header>;
@@ -135,7 +135,7 @@ function Plans({ config, getToken, close, selected }: { selected?: Plan; config:
     {message && <p role="status" className="checkout-feedback">{message}</p>}
     <div className="plan-grid">
       {plans.map(plan => <article className="plan" data-selected={selected === plan.id || undefined} key={plan.id}>
-        <div><h3>{plan.name}</h3><p>{plan.price}</p></div><strong>{planLimits[plan.id]} AI requests per room</strong>
+        <div><h3>{plan.name}</h3><p>{plan.id === 'free' ? plan.price : 'One-time upgrade'}</p></div><strong>{planLimits[plan.id]} AI requests per room</strong>
         {plan.id === 'free'
           ? <button className="secondary" onClick={close}>Use Free</button>
           : config.checkout[plan.id]
@@ -185,7 +185,8 @@ function InviteParticipants({ room, getToken }: { room: string; getToken: GetTok
   </section>;
 }
 
-function Entry({ room, submit, signIn, getToken, resume, accountAlreadyJoined, onPlans }: {
+function Entry({ room, submit, signIn, getToken, resume, accountAlreadyJoined, onPlans, pricing }: {
+  pricing?: ReactNode;
   room: string; submit: (name: string) => Promise<void>; signIn?: ReactNode; getToken: GetToken;
   resume?: () => void; accountAlreadyJoined: boolean; onPlans: (plan: Plan) => void;
 }) {
@@ -252,7 +253,7 @@ function Entry({ room, submit, signIn, getToken, resume, accountAlreadyJoined, o
         </button>}
         {room && <a className="text-button entry-link" href="/"><ArrowDownLeft size={16}/> Back to home</a>}
       </div>;
-  return room ? <main className="landing"><section className="hero">{panel}</section></main> : <Home entry={panel} onPlans={onPlans}/>;
+  return room ? <main className="landing"><section className="hero">{panel}</section></main> : <Home entry={panel} onPlans={onPlans} pricing={pricing}/>;
 }
 
 function useRoom(access: Access, getToken: GetToken) {
@@ -614,6 +615,30 @@ function Shell({ config, getToken, identity, signIn, account }: {
   const inRoom = Boolean(access && !signIn);
   const home = !route.room && !inRoom;
   const savedSeat = route.invite && !signIn ? storedAccess(route.room, identity) : null;
+  const pricing = config.clerkBilling && <PricingTable
+    for="user" ctaPosition="bottom" newSubscriptionRedirectUrl={route.room ? location.pathname : '/#plans'}
+    appearance={{ variables: { colorPrimary: '#315a42' } }}
+    fallback={<p role="status">Loading plans from Clerk…</p>}/>;
+  if (config.clerkBilling && showPlans) {
+    const billingUrl = `${location.pathname}?plans=billing`;
+    return <main className="billing-page">
+      <div className="billing-page-header">
+        <Brand/>
+        <div className="billing-page-actions">
+          <button className="secondary" onClick={() => {
+            setShowPlans(false);
+            history.replaceState(null, '', route.room ? location.pathname : '/#plans');
+          }}>Back to {route.room ? 'room' : 'home'}</button>
+          {account && <div className="navbar-account">{account}</div>}
+        </div>
+      </div>
+      <h1>TraceTogether plans</h1>
+      <p>The room owner’s plan sets the shared allowance for AI requests.</p>
+      {signIn ? <SignInButton mode="modal" forceRedirectUrl={billingUrl} signUpForceRedirectUrl={billingUrl}>
+        <button className="primary">Sign in to view plans</button>
+      </SignInButton> : pricing}
+    </main>;
+  }
   return <div className={inRoom ? 'app-shell room-shell' : home ? 'app-shell home-shell' : 'app-shell'}>
     {access && !signIn ? <RoomView key={access.participantId} access={access} getToken={getToken} config={config} account={account}
       showPlans={() => setShowPlans(true)}/>
@@ -622,7 +647,7 @@ function Shell({ config, getToken, identity, signIn, account }: {
         {showAI && <ConnectAI config={config} close={() => setShowAI(false)} entryTarget={home ? '#create-room' : '#room-entry'}/>}
         <Entry key={route.room} room={route.room} submit={enter} signIn={signIn} getToken={getToken}
         resume={savedSeat ? () => activateSeat(savedSeat) : undefined} accountAlreadyJoined={Boolean(savedSeat && config.clerkKey)}
-        onPlans={plan => { setSelectedPlan(plan); setShowPlans(true); }}/>
+        pricing={pricing} onPlans={plan => { setSelectedPlan(plan); setShowPlans(true); }}/>
       </>}
     {showPlans && <Plans selected={selectedPlan} config={config} getToken={getToken} close={() => {
       setSelectedPlan(undefined); setShowPlans(false);
@@ -636,7 +661,11 @@ function ClerkShell({ config }: { config: Config }) {
   const signIn = isSignedIn ? undefined : <SignInButton mode="modal" fallbackRedirectUrl={location.href}
     signUpFallbackRedirectUrl={location.href}><button className="primary sign-in">Sign in to continue <ArrowRight size={17}/></button></SignInButton>;
   return <Shell key={userId ?? 'signed-out'} identity={userId ?? 'signed-out'} config={config} getToken={getToken}
-    signIn={signIn} account={isSignedIn ? <UserButton/> : undefined}/>;
+    signIn={signIn} account={isSignedIn
+      ? <UserButton appearance={{ elements: { userButtonAvatarBox: { width: 32, height: 32 } } }}/>
+      : <SignInButton mode="modal" fallbackRedirectUrl={location.href} signUpFallbackRedirectUrl={location.href}>
+        <button className="primary navbar-login">Log in</button>
+      </SignInButton>}/>;
 }
 function App() {
   const [config, setConfig] = useState<Config>();

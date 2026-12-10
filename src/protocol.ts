@@ -40,6 +40,7 @@ export type Config = {
   models: Model[];
   chatgptPlan: boolean;
   checkout: Record<Plan, boolean>;
+  clerkBilling?: boolean;
 };
 export type Access = { room: string; participantId: string; credential: string };
 export type Action =

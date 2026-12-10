@@ -360,3 +360,24 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .room-shell .prompt-box:focus-within { outline: 1px solid var(--focus); }
 .room-shell .message-text pre { padding: 10px; border: 1px solid var(--line); }
 @media (max-width: 580px) { .plan-grid { grid-template-columns: 1fr; } }
+
+.billing-page { width: min(1080px, calc(100% - 32px)); margin: 32px auto; }
+.billing-page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 32px; }
+.billing-page > p { color: var(--muted); margin: 8px 0 24px; }
+
+.navbar-account, .billing-page-actions { display: flex; flex: none; align-items: center; gap: 8px; }
+.navbar-login { min-height: 34px; padding-inline: 12px; white-space: nowrap; }
+@media (max-width: 420px) {
+  .home-topbar .topbar-right { gap: 4px; }
+  .home-topbar .connect-ai-button svg { display: none; }
+  .home-topbar .connect-ai-button, .navbar-login { padding-inline: 8px; }
+}
+
+@media (max-width: 420px) {
+  .home-topbar .topbar-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .home-topbar .home-nav { grid-column: 1 / -1; }
+}
+@media (max-width: 360px) {
+  .home-topbar .connect-ai-button span { display: none; }
+  .home-topbar .connect-ai-button svg { display: block; }
+}

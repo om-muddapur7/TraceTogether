@@ -66,7 +66,14 @@ function transaction<T>(work: () => T): T {
 }
 const projects = projectStore(db, transaction);
 const entitlements = entitlementStore(db);
-const roomUsage = (id: string) => entitlements.usage(id, members(id)[0]?.account ?? null);
+const ownerAccount = (id: string) => members(id)[0]?.account ?? null;
+const billingTiers = new Map<string, { tier: 'free' | 'pro' | 'studio'; expires: number }>();
+const billingRequests = new Map<string, Promise<void>>();
+function roomUsage(id: string) {
+  const account = ownerAccount(id);
+  const entry = account ? billingTiers.get(account) : undefined;
+  return entitlements.usage(id, account, entry?.tier);
+}
 const fallbackAgent = { provider: defaultProvider, mode: 'debug', files: [] } as const;
 const defaultContext = (): PromptContext => ({ agent: { ...fallbackAgent, files: [] }, files: [] });
 
@@ -74,11 +81,12 @@ const env = process.env;
 const clerk = authMode === 'clerk'
   ? createClerkClient({ secretKey: env.CLERK_SECRET_KEY, publishableKey: env.CLERK_PUBLISHABLE_KEY })
   : null;
-const stripe = clerk && env.STRIPE_SECRET_KEY
+const clerkBilling = clerk && env.CLERK_BILLING_ENABLED !== 'false' ? clerk.billing : null;
+const stripe = clerk && !clerkBilling && env.STRIPE_SECRET_KEY
   ? new Stripe(env.STRIPE_SECRET_KEY, { timeout: 15_000, maxNetworkRetries: 0 })
   : null;
 const loopback = new URL(origin);
-const chatgpt = env.CHATGPT_PLAN_ENABLED !== 'false' && !stripe && host === '127.0.0.1' &&
+const chatgpt = env.CHATGPT_PLAN_ENABLED !== 'false' && !stripe && !clerkBilling && host === '127.0.0.1' &&
   loopback.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(loopback.hostname) &&
   Number(loopback.port || 80) === port ? chatgptAccounts(db, port, (seat, status: ChatGPTStatus) => {
     for (const peer of peers.get(seat.room) ?? []) {
@@ -91,6 +99,7 @@ const config: Config = {
   defaultProvider,
   models,
   chatgptPlan: Boolean(chatgpt),
+  clerkBilling: Boolean(clerkBilling),
   checkout: { pro: Boolean(stripe && prices.pro), studio: Boolean(stripe && prices.studio) },
 };
 class Rejection extends Error {
@@ -99,6 +108,28 @@ class Rejection extends Error {
     super(message);
     this.status = status;
   }
+}
+async function refreshRoomBilling(id: string, reload = false) {
+  const account = ownerAccount(id);
+  if (!account || !clerkBilling || (!reload && (billingTiers.get(account)?.expires ?? 0) > Date.now())) return;
+  const pending = billingRequests.get(account);
+  if (pending) return pending;
+  const refresh = clerkBilling.getUserBillingSubscription(account).then(subscription => {
+    const now = Date.now();
+    const current = subscription.subscriptionItems.filter(item =>
+      item.status === 'active' || (item.status === 'canceled' && (item.periodEnd ?? 0) > now));
+    const tier = current.some(item => item.plan?.slug === 'studio') ? 'studio'
+      : current.some(item => item.plan?.slug === 'pro') ? 'pro' : 'free';
+    billingTiers.set(account, { tier, expires: now + 15_000 });
+  }).catch((error: unknown) => {
+    if (typeof error === 'object' && error !== null && 'status' in error && error.status === 404) {
+      billingTiers.set(account, { tier: 'free', expires: Date.now() + 15_000 });
+      return;
+    }
+    throw new Rejection(503, 'Could not verify the room owner’s plan. Try again shortly.');
+  }).finally(() => { billingRequests.delete(account); });
+  billingRequests.set(account, refresh);
+  return refresh;
 }
 async function accountFor(token: unknown): Promise<string | null> {
   if (!clerk) return null;
@@ -445,6 +476,15 @@ wss.on('connection', (socket) => {
       const data = JSON.parse(raw.toString()) as Record<string, unknown>;
       if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Rejection(400, 'Invalid message.');
       if (peer) {
+        if (clerkBilling && (data.type === 'prompt' || data.type === 'retry' || data.type === 'set-limit')) {
+          if (room(peer.member.room)?.controllerId !== peer.member.id) {
+            throw new Rejection(403, 'Only the current controller can do that.');
+          }
+          const previousTier = roomUsage(peer.member.room).tier;
+          await refreshRoomBilling(peer.member.room);
+          if (socket.readyState !== WebSocket.OPEN) return;
+          if (previousTier !== roomUsage(peer.member.room).tier) sync(peer.member.room);
+        }
         handleAction(peer.member, data, socket);
         return;
       }
@@ -466,6 +506,10 @@ wss.on('connection', (socket) => {
       peers.set(member.room, group);
       sync(member.room);
       if (chatgpt) send(socket, { type: 'chatgpt-status', status: chatgpt.status(member) });
+      if (clerkBilling) {
+        await refreshRoomBilling(member.room, true);
+        if (socket.readyState === WebSocket.OPEN) sync(member.room);
+      }
     } catch (error) {
       const message = error instanceof Rejection || error instanceof WorkspaceError || error instanceof ChatGPTFailure ? error.message
         : error instanceof SyntaxError ? 'Invalid message.' : 'The room could not process that action.';
