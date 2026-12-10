@@ -10,6 +10,9 @@ Invite a teammate, open a project, and work through a bug together. Both develop
 
 ## 📖 Overview
 
+<img width="1860" height="841" alt="image" src="https://github.com/user-attachments/assets/640a54ee-73e2-4450-a0fc-fe9db02411f4" />
+
+
 TraceTogether brings the editor, the debugging conversation, and the AI agent into one room. Import a folder, ask the agent to explain a stack trace, and review its proposed changes before applying them to the shared workspace.
 
 Each room has two seats and one active controller. The controller can edit shared files, send prompts, apply changes, and pass control to the other developer. Both browsers receive the same response as it streams. Refreshing restores the room’s saved files, conversation, and current controller.
