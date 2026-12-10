@@ -8,7 +8,7 @@ import {
 import { maxPrompt, planLimits, type Access, type Action, type Agent, type ChatGPTStatus, type Config, type InviteRoster, type Message, type Plan, type ProjectFile, type ProposedEdit, type Provider, type RoomState, type ServerEvent, type Tier } from './protocol';
 import { Project } from './project';
 import { ContextControls } from './workspace-tools';
-import { Home, plans } from './home';
+import { Home, PlanBenefits, SharedPlanFeatures, plans } from './home';
 import { chatgptUsage, ConnectAI } from './connect-ai';
 import './style.css';
 
@@ -136,6 +136,7 @@ function Plans({ config, getToken, close, selected }: { selected?: Plan; config:
     <div className="plan-grid">
       {plans.map(plan => <article className="plan" data-selected={selected === plan.id || undefined} key={plan.id}>
         <div><h3>{plan.name}</h3><p>{plan.id === 'free' ? plan.price : 'One-time upgrade'}</p></div><strong>{planLimits[plan.id]} AI requests per room</strong>
+        <p>{plan.benefit}</p>
         {plan.id === 'free'
           ? <button className="secondary" onClick={close}>Use Free</button>
           : config.checkout[plan.id]
@@ -145,6 +146,7 @@ function Plans({ config, getToken, close, selected }: { selected?: Plan; config:
             : <button className="secondary" disabled>Checkout unavailable</button>}
       </article>)}
     </div>
+    <SharedPlanFeatures/>
   </dialog>;
 }
 
@@ -637,6 +639,7 @@ function Shell({ config, getToken, identity, signIn, account }: {
       {signIn ? <SignInButton mode="modal" forceRedirectUrl={billingUrl} signUpForceRedirectUrl={billingUrl}>
         <button className="primary">Sign in to view plans</button>
       </SignInButton> : pricing}
+      <PlanBenefits/>
     </main>;
   }
   return <div className={inRoom ? 'app-shell room-shell' : home ? 'app-shell home-shell' : 'app-shell'}>

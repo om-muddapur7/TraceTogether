@@ -4,10 +4,35 @@ import { planLimits } from './protocol';
 import './home.css';
 
 export const plans = [
-  { id: 'free', name: 'Free', price: 'Free', use: 'For a debugging session or a quick fix.' },
-  { id: 'pro', name: 'Pro', price: 'Paid plan', use: 'For longer sessions with more follow-ups.' },
-  { id: 'studio', name: 'Studio', price: 'Paid plan', use: 'For pair work that spans a larger project.' },
+  { id: 'free', name: 'Free', price: 'Free', benefit: 'Good for tracing a bug and checking a first fix.' },
+  { id: 'pro', name: 'Pro', price: 'Paid plan', benefit: 'More room for follow-up questions and reviewing proposed edits.' },
+  { id: 'studio', name: 'Studio', price: 'Paid plan', benefit: 'The highest allowance for multiple debugging and build passes in one room.' },
 ] as const;
+
+export function SharedPlanFeatures() {
+  return <div className="shared-plan-features">
+    <h3>Included in every plan</h3>
+    <ul>
+      <li><Check size={15} aria-hidden="true"/> Two-person rooms with live AI responses and control handoff</li>
+      <li><Check size={15} aria-hidden="true"/> Debug and Build modes with proposed edits you can review</li>
+      <li><Check size={15} aria-hidden="true"/> File and folder import, version history, and ZIP export</li>
+    </ul>
+  </div>;
+}
+
+export function PlanBenefits() {
+  return <div className="plan-benefits">
+    <h3>Compare room allowances</h3>
+    <div className="plan-benefit-grid">
+      {plans.map(plan => <article key={plan.id}>
+        <h4>{plan.name}</h4>
+        <strong>{planLimits[plan.id]} AI requests per room</strong>
+        <p>{plan.benefit}</p>
+      </article>)}
+    </div>
+    <SharedPlanFeatures/>
+  </div>;
+}
 
 const github = 'https://github.com/om-muddapur7';
 const linkedin = 'https://www.linkedin.com/in/om-muddapur-aa56a525b/';
@@ -111,12 +136,13 @@ export function Home({ entry, onPlans, pricing }: { entry: ReactNode; pricing?: 
           {plans.map(plan => <article key={plan.id} className="home-tier">
             <h3>{plan.name}</h3>
             <div className="tier-limit"><strong>{planLimits[plan.id]}</strong><span>AI requests per room</span></div>
-            <p>{plan.use}</p>
+            <p>{plan.benefit}</p>
             <div className="tier-price"><Check size={15}/>{plan.id === 'free' ? 'No checkout required' : plan.price}</div>
             {plan.id === 'free' ? <a className="secondary" href="#create-room">Start free <ArrowRight size={15}/></a>
               : <button className="primary" aria-label={`Subscribe to ${plan.name}`} onClick={() => onPlans(plan.id)}>Subscribe <ArrowRight size={15}/></button>}
           </article>)}
         </div>}
+        {pricing ? <PlanBenefits/> : <SharedPlanFeatures/>}
       </section>
     </main>
     <footer className="home-footer" id="creator">
